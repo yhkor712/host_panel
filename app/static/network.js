@@ -4,6 +4,7 @@ const NETWORK_REFRESH_MS = 30000;
 const WIFI_GIVE_UP_MS = 5 * 60 * 1000;
 
 let networkLoadedAt = 0;
+let nics = [];
 let wasOnline = false;
 let wifi = null;
 let wifiTimer = null;
@@ -31,6 +32,7 @@ async function loadNetwork() {
   networkLoadedAt = Date.now();
   try {
     const net = await getJSON("/api/network");
+    nics = net.nics;
     fillRows($("network"), [
       ...net.nics.map(nicRow),
       ["Tailscale", net.tailscale_ips.join("、")],
@@ -100,7 +102,11 @@ async function openWifi() {
 function showWifiList() {
   wifiChoice = null;
   $("wifiTitle").textContent = "设置 WiFi";
-  $("wifiHelp").textContent = `切换时主机的 WiFi 会断开一会儿。如果连不上，2 分钟内会自动恢复现在的网络。${wifi.note}`;
+  // 用 WiFi 的 IP 打开时，换网络后 IP 可能会变，页面连不回来就会自动恢复，等于换不了
+  const byWifiIP = nics.some((nic) => nic.wifi && nic.ips.includes(location.hostname));
+  $("wifiHelp").textContent =
+    `切换时主机的 WiFi 会断开一会儿。如果连不上，2 分钟内会自动恢复现在的网络。${wifi.note}` +
+    (byWifiIP ? "你现在用的是主机的 WiFi IP，换网络后它可能会变。请先改用主机名、有线网络的 IP 或 Tailscale 地址打开。" : "");
   $("wifiForm").classList.add("hidden");
   $("wifiList").classList.remove("hidden");
   $("wifiListActions").classList.remove("hidden");

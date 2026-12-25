@@ -3,13 +3,15 @@
 services:
   host_panel:
     environment:
+      # 哪些网段可以直接打开面板，用逗号分隔。家里的网段一般是 192.168.x.0/24，Tailscale 是 100.64.0.0/10
+      ALLOWED_NETWORKS: "192.168.0.0/24"
       # 页面上显示的名称，不设置就用系统主机名
       HOST_NAME: "myhost"
       # 页面上方的跳转链接，用逗号分隔
       LINKS: "Dockge=https://myhost.example.ts.net:5001,Cockpit=https://myhost.example.ts.net:9090"
       # 关机会停掉的服务，显示在确认弹窗里
       STOP_NOTE: "Home Assistant、Postgres"
-      # 只允许这些 Tailscale 账号打开，用逗号分隔；不设置就不检查
+      # 用 Tailscale Serve 打开时，只允许这些账号，用逗号分隔；不设置就不检查
       # ALLOWED_USERS: "me@example.com"
       # 测试模式：按了按钮也不会真的关机或重启
       # DRY_RUN: "1"

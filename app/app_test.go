@@ -45,8 +45,16 @@ func request(t *testing.T, cfg Config, power Power, method, path, body string, h
 	t.Helper()
 	s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: power, wifi: &fakeWiFi{}}
 	r := httptest.NewRequest(method, "https://panel.test"+path, strings.NewReader(body))
+	r.RemoteAddr = "127.0.0.1:1234" // 和 Tailscale Serve 转发进来时一样
 	for k, v := range headers {
-		r.Header.Set(k, v)
+		switch k {
+		case "RemoteAddr":
+			r.RemoteAddr = v
+		case "Host":
+			r.Host = v
+		default:
+			r.Header.Set(k, v)
+		}
 	}
 	w := httptest.NewRecorder()
 	s.routes().ServeHTTP(w, r)
@@ -105,6 +113,88 @@ func TestAllowedUsers(t *testing.T) {
 	}
 	if w := request(t, cfg, &fakePower{}, "GET", "/healthz", "", nil); w.Code != http.StatusNoContent {
 		t.Errorf("健康检查 %d", w.Code)
+	}
+}
+
+func TestAllowedNetworks(t *testing.T) {
+	cfg, err := loadConfig(func(k string) string {
+		return map[string]string{
+			"ALLOWED_NETWORKS": "192.168.0.80/24, 100.64.0.0/10,10.1.2.3,fd7a:115c:a1e0::/48",
+			"ALLOWED_USERS":    "me@example.com",
+		}[k]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const me = "me@example.com"
+	for _, c := range []struct {
+		name, from, host, user string
+		code                   int
+	}{
+		{"局域网", "192.168.0.23:5000", "192.168.0.80:9180", "", 200},
+		{"Tailscale 直接打开", "100.100.1.9:5000", "100.100.1.25:9180", "", 200},
+		{"IPv6", "[fd7a:115c:a1e0::1]:5000", "[fd7a:115c:a1e0::2]:9180", "", 200},
+		{"IPv4 写成 IPv6", "[::ffff:192.168.0.23]:5000", "u5b:9180", "", 200},
+		{"单一 IP", "10.1.2.3:5000", "pi.local:9180", "", 200},
+		{"单一 IP 旁边的", "10.1.2.4:5000", "pi.local:9180", "", 403},
+		{"其他网段", "192.168.1.23:5000", "192.168.0.80:9180", "", 403},
+		{"外网", "203.0.113.5:5000", "192.168.0.80:9180", "", 403},
+		{"其他网段冒充账号", "192.168.1.23:5000", "192.168.0.80:9180", me, 403},
+		{"域名指向内网 IP", "192.168.0.23:5000", "evil.example:9180", "", 403},
+		{"假装是本机名称", "192.168.0.23:5000", "ts.net.evil.example", "", 403},
+		{"没有 Host", "192.168.0.23:5000", "", "", 403},
+		{"看不懂的来源", "???", "192.168.0.80:9180", me, 403},
+		{"本机转发，账号对", "127.0.0.1:5000", "u5b.example.ts.net:9443", me, 200},
+		{"本机转发，账号不对", "127.0.0.1:5000", "u5b.example.ts.net:9443", "other@example.com", 403},
+	} {
+		headers := map[string]string{"RemoteAddr": c.from, "Host": c.host, "Tailscale-User-Login": c.user, "X-Forwarded-For": "127.0.0.1", "Content-Type": "application/json"}
+		if w := request(t, cfg, &fakePower{}, "GET", "/", "", headers); w.Code != c.code {
+			t.Errorf("%s 打开页面：%d，应为 %d", c.name, w.Code, c.code)
+		}
+		power, code := &fakePower{}, c.code
+		if code == 200 {
+			code = 202
+		}
+		w := request(t, cfg, power, "POST", "/api/power", `{"action":"poweroff"}`, headers)
+		if w.Code != code || (len(power.done) > 0) != (c.code == 200) {
+			t.Errorf("%s 关机：%d %v，应为 %d", c.name, w.Code, power.done, code)
+		}
+	}
+	// 没有设置网段时，直接连进来的都不行
+	if w := request(t, Config{}, &fakePower{}, "GET", "/", "", map[string]string{"RemoteAddr": "192.168.0.23:5000", "Host": "192.168.0.80"}); w.Code != 403 {
+		t.Errorf("没有设置网段：%d", w.Code)
+	}
+}
+
+func TestListen(t *testing.T) {
+	for _, c := range []struct{ listen, networks, want, local string }{
+		{"", "", "127.0.0.1:9180", "127.0.0.1:9180"},
+		{"", "192.168.0.0/24", ":9180", "127.0.0.1:9180"},
+		{"0.0.0.0:8000", "192.168.0.0/24", "0.0.0.0:8000", "127.0.0.1:8000"},
+		{"[::]:8000", "192.168.0.0/24", "[::]:8000", "127.0.0.1:8000"},
+		{"192.168.0.80:9180", "192.168.0.0/24", "192.168.0.80:9180", "192.168.0.80:9180"},
+		{"127.0.0.1:8000", "", "127.0.0.1:8000", "127.0.0.1:8000"},
+		// 对外监听却没有设置网段，或者写错，都不能启动
+		{"0.0.0.0:9180", "", "", ""},
+		{":9180", " , ", "", ""},
+		{"192.168.0.80:9180", "", "", ""},
+		{"9180", "192.168.0.0/24", "", ""},
+		{"", "192.168.0.0/33", "", ""},
+		{"", "192.168.0", "", ""},
+		{"", "192.168.0.0/24 100.64.0.0/10", "", ""},
+	} {
+		cfg, err := loadConfig(func(k string) string {
+			return map[string]string{"LISTEN": c.listen, "ALLOWED_NETWORKS": c.networks}[k]
+		})
+		if c.want == "" {
+			if err == nil {
+				t.Errorf("%+v 应该报错，得到 %s", c, cfg.Listen)
+			}
+			continue
+		}
+		if err != nil || cfg.Listen != c.want || localAddress(cfg.Listen) != c.local {
+			t.Errorf("%+v 得到 %s %v", c, cfg.Listen, err)
+		}
 	}
 }
 
@@ -299,6 +389,7 @@ func TestWiFiRequests(t *testing.T) {
 	do := func(cfg Config, wifi *fakeWiFi, path, body string, headers map[string]string) *httptest.ResponseRecorder {
 		s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: &fakePower{}, wifi: wifi}
 		r := httptest.NewRequest("POST", "https://panel.test"+path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:1234"
 		for k, v := range headers {
 			r.Header.Set(k, v)
 		}

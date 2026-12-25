@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -15,18 +17,18 @@ type Link struct {
 
 // Config 全部来自环境变量，每台主机在 docker-compose.override.yml 里各自设置。
 type Config struct {
-	Listen       string          // 监听地址，默认只听本机，由 Tailscale Serve 转发进来
-	HostDir      string          // 宿主机文件在容器内的挂载位置
-	HostName     string          // 页面上显示的名称，不设置就用系统主机名
-	Links        []Link          // 跳转链接
-	StopNote     string          // 关机会停掉哪些服务，显示在确认弹窗里
-	AllowedUsers map[string]bool // 允许的 Tailscale 账号，空表示不检查
-	DryRun       bool            // 测试模式：只记录，不执行关机和重启
+	Listen          string          // 监听地址，没有设置网段时只听本机
+	HostDir         string          // 宿主机文件在容器内的挂载位置
+	HostName        string          // 页面上显示的名称，不设置就用系统主机名
+	Links           []Link          // 跳转链接
+	StopNote        string          // 关机会停掉哪些服务，显示在确认弹窗里
+	AllowedNetworks []netip.Prefix  // 可以直接打开的网段，本机总是可以
+	AllowedUsers    map[string]bool // 允许的 Tailscale 账号，空表示不检查
+	DryRun          bool            // 测试模式：只记录，不执行关机和重启
 }
 
 func loadConfig(getenv func(string) string) (Config, error) {
 	cfg := Config{
-		Listen:       orDefault(getenv("LISTEN"), "127.0.0.1:9180"),
 		HostDir:      orDefault(getenv("HOST_DIR"), "/host"),
 		HostName:     strings.TrimSpace(getenv("HOST_NAME")),
 		StopNote:     strings.TrimSpace(getenv("STOP_NOTE")),
@@ -38,6 +40,13 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		return cfg, err
 	}
 	cfg.Links = links
+
+	if cfg.AllowedNetworks, err = parseNetworks(getenv("ALLOWED_NETWORKS")); err != nil {
+		return cfg, err
+	}
+	if cfg.Listen, err = listenAddress(getenv("LISTEN"), len(cfg.AllowedNetworks) > 0); err != nil {
+		return cfg, err
+	}
 
 	for _, user := range strings.Split(getenv("ALLOWED_USERS"), ",") {
 		if user = strings.ToLower(strings.TrimSpace(user)); user != "" {
@@ -72,6 +81,45 @@ func parseLinks(raw string) ([]Link, error) {
 		links = append(links, Link{Name: name, URL: target})
 	}
 	return links, nil
+}
+
+// parseNetworks 解析 "192.168.0.0/24,100.64.0.0/10"，也可以只写一个 IP。
+func parseNetworks(raw string) ([]netip.Prefix, error) {
+	networks := []netip.Prefix{}
+	for _, item := range strings.Split(raw, ",") {
+		if item = strings.TrimSpace(item); item == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(item)
+		if addr, addrErr := netip.ParseAddr(item); addrErr == nil {
+			prefix, err = addr.Prefix(addr.BitLen())
+		}
+		if err != nil {
+			return nil, fmt.Errorf("ALLOWED_NETWORKS 格式不对：%q，应为 192.168.0.0/24 这种网段，或一个 IP", item)
+		}
+		networks = append(networks, prefix.Masked())
+	}
+	return networks, nil
+}
+
+// listenAddress 决定监听地址。没有设置网段就不能对外监听，否则谁都能关机。
+func listenAddress(raw string, hasNetworks bool) (string, error) {
+	listen := strings.TrimSpace(raw)
+	if listen == "" && hasNetworks {
+		return ":9180", nil
+	}
+	if listen == "" {
+		return "127.0.0.1:9180", nil
+	}
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "", fmt.Errorf("LISTEN 格式不对：%q，应为 地址:端口，例如 0.0.0.0:9180", listen)
+	}
+	ip := net.ParseIP(host)
+	if !hasNetworks && host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return "", fmt.Errorf("LISTEN 设为 %q 会对外开放，请同时用 ALLOWED_NETWORKS 设置允许的网段", listen)
+	}
+	return listen, nil
 }
 
 func orDefault(value, fallback string) string {

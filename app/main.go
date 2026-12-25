@@ -8,7 +8,10 @@ import (
 	"io/fs"
 	"log"
 	"mime"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,7 +70,10 @@ func main() {
 		}
 	}
 
-	log.Printf("主机面板已启动：http://%s", cfg.Listen)
+	log.Printf("主机面板已启动：http://%s", localAddress(cfg.Listen))
+	if len(cfg.AllowedNetworks) > 0 {
+		log.Printf("可以直接打开的网段：%v", cfg.AllowedNetworks)
+	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           s.routes(),
@@ -105,7 +111,7 @@ func (s *server) routes() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	// 没有登录，所以必须挡住别的网页偷偷发来的关机请求
-	root.Handle("/", http.NewCrossOriginProtection().Handler(s.onlyAllowed(withHeaders(app))))
+	root.Handle("/", s.onlyAllowed(http.NewCrossOriginProtection().Handler(withHeaders(app))))
 	return root
 }
 
@@ -121,18 +127,69 @@ func withHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// onlyAllowed 在设置了 ALLOWED_USERS 时检查账号。账号由 Tailscale Serve 写入，浏览器无法伪造。
+// onlyAllowed 决定谁能打开。有两种进来的方式：
+//   - 从本机转发，例如 Tailscale Serve：可以再用 ALLOWED_USERS 限制账号
+//   - 从其他设备直接打开：要在 ALLOWED_NETWORKS 的网段里
 func (s *server) onlyAllowed(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(s.cfg.AllowedUsers) > 0 && !s.cfg.AllowedUsers[strings.ToLower(tailscaleUser(r))] {
-			http.Error(w, "这个 Tailscale 账号没有权限", http.StatusForbidden)
+		client := clientAddr(r)
+		switch {
+		case client.IsLoopback():
+			if len(s.cfg.AllowedUsers) > 0 && !s.cfg.AllowedUsers[strings.ToLower(tailscaleUser(r))] {
+				http.Error(w, "这个 Tailscale 账号没有权限", http.StatusForbidden)
+				return
+			}
+		case !s.inAllowedNetwork(client):
+			http.Error(w, "你的 IP "+client.String()+" 不在允许的网段里，请在 ALLOWED_NETWORKS 里加上", http.StatusForbidden)
+			return
+		case !isLocalName(r.Host):
+			http.Error(w, "请用 IP 或主机名打开", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func tailscaleUser(r *http.Request) string { return r.Header.Get("Tailscale-User-Login") }
+func (s *server) inAllowedNetwork(client netip.Addr) bool {
+	for _, network := range s.cfg.AllowedNetworks {
+		if network.Contains(client) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientAddr 是直接连进来的地址。不看 X-Forwarded-For，因为它可以伪造。
+func clientAddr(r *http.Request) netip.Addr {
+	addr, _ := netip.ParseAddrPort(r.RemoteAddr)
+	return addr.Addr().Unmap().WithZone("")
+}
+
+// isLocalName 判断打开面板用的是不是内网的地址。
+// 外面的网站可以把自己的域名指向内网 IP，冒充成同一个网站来发关机请求，所以要挡住。
+func isLocalName(host string) bool {
+	name := strings.ToLower(strings.TrimSuffix((&url.URL{Host: host}).Hostname(), "."))
+	if _, err := netip.ParseAddr(name); err == nil {
+		return true
+	}
+	if !strings.Contains(name, ".") {
+		return name != ""
+	}
+	for _, suffix := range []string{".local", ".lan", ".home", ".home.arpa", ".internal", ".ts.net"} {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// tailscaleUser 由 Tailscale Serve 写入。直接连进来的人可以自己填，所以只相信本机转发的。
+func tailscaleUser(r *http.Request) string {
+	if !clientAddr(r).IsLoopback() {
+		return ""
+	}
+	return r.Header.Get("Tailscale-User-Login")
+}
 
 func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 	powerErrors := map[string]string{}
@@ -223,6 +280,9 @@ func who(r *http.Request) string {
 	if user := tailscaleUser(r); user != "" {
 		return user
 	}
+	if client := clientAddr(r); !client.IsLoopback() {
+		return client.String()
+	}
 	return "未知账号"
 }
 
@@ -266,7 +326,7 @@ func writeError(w http.ResponseWriter, code int, message string) {
 
 func checkHealth(listen string) int {
 	client := http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://" + listen + "/healthz")
+	resp, err := client.Get("http://" + localAddress(listen) + "/healthz")
 	if err != nil {
 		return 1
 	}
@@ -275,4 +335,13 @@ func checkHealth(listen string) int {
 		return 1
 	}
 	return 0
+}
+
+// localAddress 把 ":9180" 或 "0.0.0.0:9180" 换成在本机能打开的地址。
+func localAddress(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if ip := net.ParseIP(host); err == nil && (host == "" || ip != nil && ip.IsUnspecified()) {
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	return listen
 }

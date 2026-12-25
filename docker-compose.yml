@@ -3,8 +3,12 @@ services:
     image: ghcr.io/yhkor712/host_panel:latest
     container_name: host_panel
     restart: unless-stopped
-    # 默认只监听 127.0.0.1:9180，由 Tailscale Serve 提供 HTTPS
+    # 直接用主机的网络，端口是 9180
     network_mode: host
+    environment:
+      # 哪些网段可以直接打开面板，用逗号分隔，例如 "192.168.0.0/24,100.64.0.0/10"
+      # 留空就只有本机能打开，要另外用 Tailscale Serve 之类的转发
+      ALLOWED_NETWORKS: ""
     read_only: true
     mem_limit: 64m
     cap_drop:
