@@ -1,9 +1,16 @@
 # Host Panel（主机面板）
 
-单台主机的状态和电源面板：看 CPU、内存、硬盘、温度，关机、重启。每台主机各装一份，只管自己。
+单台主机的状态和电源面板。每台主机各装一份，只管自己。
+
+- **状态**：CPU、内存、硬盘、温度、网速，以及 1 小时和 24 小时走势
+- **网络**：各网卡的 IP、MAC、WiFi 信号、网关和 DNS；由 NetworkManager 管理 WiFi 的主机还可以切换 WiFi
+- **详情**：机型、处理器、供电、风扇、固态硬盘温度等，读不到的不显示
+- **电源**：关机、重启
+
+## 特点
 
 - 适用于装了 Docker 的 Ubuntu 和 Raspberry Pi OS，包括 512 MB 内存的 Pi Zero 2 W。
-- 没有数据库，也没有后台任务，只在页面打开时读取数据。
+- 没有数据库，也不写硬盘。走势每分钟记一次，只放在内存里，重启后重新开始。
 - 关机和重启要先确认，再倒数 10 秒。期间点取消、切到其他应用或锁屏都会取消。
 
 ## 快速开始
@@ -48,10 +55,19 @@ docker compose up -d --no-build
 sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 ```
 
+## WiFi
+
+只有 NetworkManager 管理 WiFi 的主机（例如 Raspberry Pi OS）才会出现“设置 WiFi”按钮。用 netplan 和 systemd-networkd 的 Ubuntu Server 只显示状态。
+
+切换前会先让 NetworkManager 建立检查点。页面能通过新网络重新连上主机才会保留，否则最多 2 分钟自动恢复原来的网络。所以切换时**不要关闭页面**。支持 WPA2、WPA3 个人版和没有密码的网络，不支持企业网络。
+
+第一次使用时，最好人在主机旁边。
+
 ## 安全
 
-- 没有登录。能打开页面的人就能关机，所以只应通过 Tailscale Serve 开放，不要用 Funnel 或其他方式放到公网。
-- 程序只提供关机和重启两个动作，并会拒绝其他网页发来的请求。
+- 没有登录。能打开页面的人就能关机和换 WiFi，所以只应通过 Tailscale Serve 开放，不要用 Funnel 或其他方式放到公网。
+- 程序只提供关机、重启和切换 WiFi，并会拒绝其他网页发来的请求。
+- WiFi 密码交给 NetworkManager 保存，不会写进日志。
 - 容器能访问宿主机的 D-Bus 和 `/run`，权限接近 root，不要在里面加其他程序。
 
 ## 开发（不用装 Go）
@@ -63,5 +79,9 @@ docker run --rm -v "$PWD":/src -w /src golang:1.26-alpine sh -c 'go vet ./app &&
 ## API
 
 - `GET /api/status`：主机数据
-- `GET /api/info`：跳转链接、弹窗说明、是否有关机权限
+- `GET /api/history?range=1h`：走势，`range` 可以是 `1h` 或 `24h`
+- `GET /api/network`：网卡、网关和 DNS
+- `GET /api/info`：跳转链接、弹窗说明、是否有关机权限、机型
+- `GET /api/wifi`：附近的 WiFi 和切换进度
+- `POST /api/wifi/scan`、`/api/wifi/connect`、`/api/wifi/confirm`：重新扫描、切换、确认保留
 - `POST /api/power`：`{"action":"poweroff"}` 或 `{"action":"reboot"}`，**会立即执行，没有倒数**

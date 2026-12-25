@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io/fs"
 	"log"
@@ -20,7 +21,17 @@ var staticFiles embed.FS
 type server struct {
 	cfg     Config
 	monitor *Monitor
+	history *History
 	power   Power
+	wifi    wifiControl
+}
+
+// wifiControl 由 WiFi 实现，测试时可以替换。
+type wifiControl interface {
+	State() WiFiState
+	Scan() error
+	Connect(WiFiRequest) error
+	Confirm() error
 }
 
 func main() {
@@ -36,12 +47,19 @@ func main() {
 		os.Exit(checkHealth(cfg.Listen))
 	}
 
-	s := &server{cfg: cfg, monitor: newMonitor(cfg.HostDir)}
+	busSocket := filepath.Join(cfg.HostDir, "run/dbus/system_bus_socket")
+	s := &server{
+		cfg:     cfg,
+		monitor: newMonitor(cfg.HostDir),
+		history: &History{},
+		wifi:    &WiFi{socket: busSocket},
+	}
+	go s.history.run(s.monitor)
 	if cfg.DryRun {
 		s.power = dryRun{}
 		log.Print("测试模式：不会真的关机或重启")
 	} else {
-		s.power = logind{socket: filepath.Join(cfg.HostDir, "run/dbus/system_bus_socket")}
+		s.power = logind{socket: busSocket}
 	}
 	for action := range powerMethods {
 		if err := s.power.Can(action); err != nil {
@@ -74,6 +92,12 @@ func (s *server) routes() http.Handler {
 	})
 	app.HandleFunc("GET /api/info", s.handleInfo)
 	app.HandleFunc("GET /api/status", s.handleStatus)
+	app.HandleFunc("GET /api/history", s.handleHistory)
+	app.HandleFunc("GET /api/network", s.handleNetwork)
+	app.HandleFunc("GET /api/wifi", s.handleWiFi)
+	app.HandleFunc("POST /api/wifi/scan", s.handleWiFiScan)
+	app.HandleFunc("POST /api/wifi/connect", s.handleWiFiConnect)
+	app.HandleFunc("POST /api/wifi/confirm", s.handleWiFiConfirm)
 	app.HandleFunc("POST /api/power", s.handlePower)
 
 	root := http.NewServeMux()
@@ -122,6 +146,7 @@ func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 		"stop_note":    s.cfg.StopNote,
 		"dry_run":      s.cfg.DryRun,
 		"power_errors": powerErrors,
+		"hardware":     s.monitor.Hardware(),
 	})
 }
 
@@ -133,16 +158,52 @@ func (s *server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, status)
 }
 
-func (s *server) handlePower(w http.ResponseWriter, r *http.Request) {
-	if kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); kind != "application/json" {
-		writeError(w, http.StatusUnsupportedMediaType, "只接受 JSON")
+func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Query().Get("range") {
+	case "1h":
+		writeJSON(w, http.StatusOK, s.history.view(time.Now(), time.Hour, time.Minute))
+	case "24h":
+		writeJSON(w, http.StatusOK, s.history.view(time.Now(), 24*time.Hour, 5*time.Minute))
+	default:
+		writeError(w, http.StatusBadRequest, "range 只能是 1h 或 24h")
+	}
+}
+
+func (s *server) handleNetwork(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.monitor.NetworkInfo())
+}
+
+func (s *server) handleWiFi(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.wifi.State())
+}
+
+func (s *server) handleWiFiScan(w http.ResponseWriter, _ *http.Request) {
+	finish(w, s.wifi.Scan())
+}
+
+func (s *server) handleWiFiConnect(w http.ResponseWriter, r *http.Request) {
+	var req WiFiRequest
+	if !readJSON(w, r, &req) {
 		return
 	}
+	// 只记名称，密码不能写进日志
+	log.Printf("%s 请求连接 WiFi %q", who(r), req.SSID)
+	if s.cfg.DryRun {
+		writeError(w, http.StatusConflict, "测试模式：没有切换 WiFi")
+		return
+	}
+	finish(w, s.wifi.Connect(req))
+}
+
+func (s *server) handleWiFiConfirm(w http.ResponseWriter, _ *http.Request) {
+	finish(w, s.wifi.Confirm())
+}
+
+func (s *server) handlePower(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action string `json:"action"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式不对")
+	if !readJSON(w, r, &body) {
 		return
 	}
 	if _, ok := powerMethods[body.Action]; !ok {
@@ -150,17 +211,47 @@ func (s *server) handlePower(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	who := tailscaleUser(r)
-	if who == "" {
-		who = "未知账号"
-	}
-	log.Printf("%s 请求 %s", who, body.Action)
-	if err := s.power.Do(body.Action); err != nil {
+	log.Printf("%s 请求 %s", who(r), body.Action)
+	err := s.power.Do(body.Action)
+	if err != nil {
 		log.Printf("%s 失败：%v", body.Action, err)
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+	finish(w, err)
+}
+
+func who(r *http.Request) string {
+	if user := tailscaleUser(r); user != "" {
+		return user
+	}
+	return "未知账号"
+}
+
+// readJSON 只接受 JSON，这样别的网页就不能用普通表单提交。
+func readJSON(w http.ResponseWriter, r *http.Request, into any) bool {
+	if kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); kind != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "只接受 JSON")
+		return false
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(into); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式不对")
+		return false
+	}
+	return true
+}
+
+// finish 回应一个操作的结果。
+func finish(w http.ResponseWriter, err error) {
+	var invalid inputError
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+	case errors.As(err, &invalid):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, errBusy), errors.Is(err, errNotManaged), errors.Is(err, errNoWiFi):
+		writeError(w, http.StatusConflict, err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

@@ -2,12 +2,16 @@ package main
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/godbus/dbus/v5"
 )
 
 type fakePower struct {
@@ -25,9 +29,22 @@ func (f *fakePower) Do(action string) error {
 	return nil
 }
 
+type fakeWiFi struct {
+	connected []WiFiRequest
+	err       error
+}
+
+func (f *fakeWiFi) State() WiFiState { return WiFiState{Available: true} }
+func (f *fakeWiFi) Scan() error      { return f.err }
+func (f *fakeWiFi) Confirm() error   { return f.err }
+func (f *fakeWiFi) Connect(r WiFiRequest) error {
+	f.connected = append(f.connected, r)
+	return f.err
+}
+
 func request(t *testing.T, cfg Config, power Power, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), power: power}
+	s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: power, wifi: &fakeWiFi{}}
 	r := httptest.NewRequest(method, "https://panel.test"+path, strings.NewReader(body))
 	for k, v := range headers {
 		r.Header.Set(k, v)
@@ -125,10 +142,10 @@ func TestCPU(t *testing.T) {
 		t.Fatalf("得到 %+v %v", a, err)
 	}
 	b, _ := parseCPU("cpu  150 0 125 775 150 0 0 0 80 0")
-	if got := cpuBetween(a, b); got != 37.5 {
+	if got := ratesBetween(a, b).cpu; got != 37.5 {
 		t.Errorf("使用率 %v，应为 37.5", got)
 	}
-	if got := cpuBetween(b, b); got != 0 {
+	if got := ratesBetween(b, b).cpu; got != 0 {
 		t.Errorf("没有变化时应为 0，得到 %v", got)
 	}
 	if _, err := parseCPU("intr 1 2 3 4 5 6"); err == nil {
@@ -152,7 +169,25 @@ func TestReadHostFiles(t *testing.T) {
 	write("proc/uptime", "3600.5 100\n")
 	write("proc/loadavg", "0.25 0.1 0.1 1/100 1\n")
 	write("proc/stat", "cpu  1 1 1 1 1 1 1 1 0 0\n")
-	write("proc/meminfo", "MemTotal: 400000 kB\nMemFree: 1 kB\nMemAvailable: 100000 kB\n")
+	write("proc/meminfo", "MemTotal: 400000 kB\nMemFree: 1 kB\nMemAvailable: 100000 kB\nSwapTotal: 1000 kB\nSwapFree: 750 kB\n")
+	write("proc/cpuinfo", "processor : 0\nmodel name : ARM\n\nModel : Raspberry Pi Zero 2 W Rev 1.0\n")
+	write("proc/sys/kernel/osrelease", "6.12.47+rpt-rpi-v8\n")
+	write("sys/class/net/wlan0/device/x", "")
+	write("sys/class/net/wlan0/statistics/rx_bytes", "5000\n")
+	write("sys/class/net/wlan0/statistics/tx_bytes", "700\n")
+	write("sys/class/net/docker0/statistics/rx_bytes", "999999\n")
+	write("sys/class/net/docker0/statistics/tx_bytes", "999999\n")
+	write("sys/class/net/wlan0/phy80211/x", "")
+	write("sys/class/net/wlan0/operstate", "up\n")
+	write("sys/class/net/wlan0/address", "aa:bb:cc:dd:ee:ff\n")
+	write("proc/net/wireless", "Inter-| sta-|\n face | tus |\n wlan0: 0000   58.  -52.  -256  0 0 0 0 0 0\n")
+	write("proc/net/route", "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"+
+		"wlan0 00000000 0101A8C0 0003 0 0 600 00000000 0 0 0\n"+
+		"eth0 00000000 0100A8C0 0003 0 0 100 00000000 0 0 0\n"+
+		"eth0 0000A8C0 00000000 0001 0 0 100 00FFFFFF 0 0 0\n")
+	write("host/run/systemd/resolve/resolv.conf", "# x\nnameserver 192.168.0.1\nnameserver 8.8.8.8\nnameserver 8.8.8.8\n")
+	write("sys/class/hwmon/hwmon1/name", "rpi_volt\n")
+	write("sys/class/hwmon/hwmon1/in0_lcrit_alarm", "1\n")
 	write("sys/class/thermal/thermal_zone0/type", "acpitz\n")
 	write("sys/class/thermal/thermal_zone0/temp", "90000\n")
 	write("sys/class/thermal/thermal_zone1/type", "x86_pkg_temp\n")
@@ -172,10 +207,169 @@ func TestReadHostFiles(t *testing.T) {
 	if s.Disk == nil || s.Disk.Total == 0 {
 		t.Errorf("硬盘 %+v", s.Disk)
 	}
+	if s.Network == nil || s.Network.RxTotal != 5000 || s.Network.TxTotal != 700 {
+		t.Errorf("只应计算实体网卡，得到 %+v", s.Network)
+	}
+	if s.Swap == nil || s.Swap.Percent != 25 || s.LowVoltage == nil || !*s.LowVoltage {
+		t.Errorf("交换分区 %+v 电压过低 %v", s.Swap, s.LowVoltage)
+	}
+	if s.FanRPM != nil || s.SSDTemp != nil || s.CPUMHz != nil {
+		t.Error("没有的传感器应为空")
+	}
+	net := m.NetworkInfo()
+	if net.Gateway != "192.168.0.1" || strings.Join(net.DNS, " ") != "192.168.0.1 8.8.8.8" || len(net.NICs) != 1 {
+		t.Errorf("网络 %+v", net)
+	}
+	if n := net.NICs[0]; !n.WiFi || !n.Connected || n.SignalDBm == nil || *n.SignalDBm != -52 || n.MAC != "aa:bb:cc:dd:ee:ff" {
+		t.Errorf("网卡 %+v", n)
+	}
+	if h := m.Hardware(); h.Model != "Raspberry Pi Zero 2 W Rev 1.0" || h.Kernel != "6.12.47+rpt-rpi-v8" {
+		t.Errorf("硬件 %+v", h)
+	}
 
 	write("host/run/reboot-required", "")
 	os.RemoveAll(dir + "/sys")
 	if s = m.Read(); !s.RebootRequired || s.Temperature != nil {
 		t.Errorf("重启标记 %v，没有传感器时温度应为空：%v", s.RebootRequired, s.Temperature)
+	}
+}
+
+func TestNetworkRates(t *testing.T) {
+	start := time.Now()
+	a := counters{rx: 1000, tx: 5000, hasNet: true, at: start}
+	b := counters{rx: 5000, tx: 1000, hasNet: true, at: start.Add(2 * time.Second)}
+	n := ratesBetween(a, b).network
+	if n == nil || n.RxPerSec != 2000 || n.TxPerSec != 0 {
+		t.Errorf("得到 %+v，网卡重置后不应出现负数或巨大的速度", n)
+	}
+	if ratesBetween(counters{at: start}, b).network != nil {
+		t.Error("没有网卡数据时应为空")
+	}
+}
+
+func TestHistory(t *testing.T) {
+	nan := float32(math.NaN())
+	now := time.Unix(1_800_000_000, 0)
+	h := &History{}
+	if v := h.view(now, time.Hour, time.Minute); len(v.Points) != 0 || v.Max[seriesCPU] != nil {
+		t.Errorf("没有数据时 %+v", v)
+	}
+
+	// 记 30 小时，只应保留最近 24 小时
+	for i := 30 * 60; i >= 0; i-- {
+		cpu := float32(10)
+		if i == 7 {
+			cpu = 90
+		}
+		h.add(point{at: now.Unix() - int64(i)*60, values: [seriesCount]float32{cpu, 40, nan}})
+	}
+	if len(h.points) != historySize {
+		t.Errorf("保存了 %d 个点", len(h.points))
+	}
+	hour := h.view(now, time.Hour, time.Minute)
+	if len(hour.Points) != 60 || *hour.Points[59][0] != float64(now.Unix()) {
+		t.Errorf("1 小时有 %d 个点", len(hour.Points))
+	}
+	day := h.view(now, 24*time.Hour, 5*time.Minute)
+	if n := len(day.Points); n < 288 || n > 289 {
+		t.Errorf("24 小时有 %d 个点", n)
+	}
+	for i := 1; i < len(day.Points); i++ {
+		if *day.Points[i][0] <= *day.Points[i-1][0] {
+			t.Fatal("时间顺序不对")
+		}
+	}
+	if *day.Max[seriesCPU] != 90 || *day.Average[seriesMemory] != 40 {
+		t.Errorf("最高 %v 平均 %v", *day.Max[seriesCPU], *day.Average[seriesMemory])
+	}
+	if day.Points[0][1+seriesTemperature] != nil || day.Max[seriesTemperature] != nil {
+		t.Error("没有温度时应为空")
+	}
+
+	if w := request(t, Config{}, &fakePower{}, "GET", "/api/history?range=9d", "", nil); w.Code != 400 {
+		t.Errorf("不支持的范围返回 %d", w.Code)
+	}
+	if w := request(t, Config{}, &fakePower{}, "GET", "/api/history?range=1h", "", nil); w.Code != 200 {
+		t.Errorf("返回 %d %s", w.Code, w.Body)
+	}
+}
+
+func TestWiFiRequests(t *testing.T) {
+	const good = `{"ssid":"home","password":"12345678"}`
+	json := map[string]string{"Content-Type": "application/json"}
+	do := func(cfg Config, wifi *fakeWiFi, path, body string, headers map[string]string) *httptest.ResponseRecorder {
+		s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: &fakePower{}, wifi: wifi}
+		r := httptest.NewRequest("POST", "https://panel.test"+path, strings.NewReader(body))
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		s.routes().ServeHTTP(w, r)
+		return w
+	}
+	wifi := &fakeWiFi{}
+	if w := do(Config{}, wifi, "/api/wifi/connect", good, json); w.Code != 202 || len(wifi.connected) != 1 || wifi.connected[0].SSID != "home" {
+		t.Errorf("得到 %d %+v", w.Code, wifi.connected)
+	}
+	wifi = &fakeWiFi{}
+	crossSite := map[string]string{"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"}
+	for _, path := range []string{"/api/wifi/connect", "/api/wifi/scan", "/api/wifi/confirm"} {
+		if w := do(Config{}, wifi, path, good, crossSite); w.Code != 403 {
+			t.Errorf("跨站请求 %s 得到 %d", path, w.Code)
+		}
+	}
+	if w := do(Config{DryRun: true}, wifi, "/api/wifi/connect", good, json); w.Code != 409 {
+		t.Errorf("测试模式得到 %d", w.Code)
+	}
+	if len(wifi.connected) != 0 {
+		t.Error("不应该切换 WiFi")
+	}
+	for err, code := range map[error]int{errBusy: 409, errNotManaged: 409, inputError{"x"}: 400, errors.New("x"): 500} {
+		if w := do(Config{}, &fakeWiFi{err: err}, "/api/wifi/connect", good, json); w.Code != code {
+			t.Errorf("%v 得到 %d，应为 %d", err, w.Code, code)
+		}
+	}
+}
+
+func TestWiFiChoice(t *testing.T) {
+	networks := []WiFiNetwork{
+		{SSID: "home", Security: securityPSK}, {SSID: "new", Security: securitySAE},
+		{SSID: "cafe", Security: securityOpen}, {SSID: "corp", Security: securityUnsupported},
+	}
+	cases := []struct {
+		ssid, password string
+		saved          string
+		security       string
+		existing       string
+		fails          bool
+	}{
+		{"home", "12345678", "", securityPSK, "", false},
+		{"home", "", "/saved", securityPSK, "/saved", false},
+		{"home", "12345678", "/saved", securityPSK, "", false}, // 填了新密码就不用旧配置
+		{"home", "", "", "", "", true},
+		{"new", "12345678", "", securitySAE, "", false},
+		{"cafe", "", "", securityOpen, "", false},
+		{"corp", "12345678", "", "", "", true},
+		{"hidden", "12345678", "", securityPSK, "", false},
+		{"hidden", "", "", securityOpen, "", false},
+	}
+	for _, c := range cases {
+		security, existing, err := choose(WiFiRequest{SSID: c.ssid, Password: c.password}, networks, dbus.ObjectPath(c.saved))
+		if (err != nil) != c.fails || security != c.security || string(existing) != c.existing {
+			t.Errorf("%+v 得到 %q %q %v", c, security, existing, err)
+		}
+	}
+	for _, bad := range []WiFiRequest{{}, {SSID: strings.Repeat("x", 33)}, {SSID: "a", Password: "short"}, {SSID: "a", Password: "密码密码密码"}} {
+		if bad.validate() == nil {
+			t.Errorf("%+v 应该报错", bad)
+		}
+	}
+	for flags, want := range map[[2]uint32]string{
+		{0, 0}: securityOpen, {1, 0x188}: securityPSK, {1, 0x588}: securityPSK, {1, 0x488}: securitySAE,
+		{1, 0x288}: securityUnsupported, {1, 0}: securityUnsupported, {0, 0x888}: securityUnsupported,
+	} {
+		if got := securityOf(flags[0], flags[1]); got != want {
+			t.Errorf("%x 得到 %s，应为 %s", flags, got, want)
+		}
 	}
 }

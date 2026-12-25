@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -17,9 +16,9 @@ import (
 )
 
 const (
-	cpuReuse = time.Second            // 这么短时间内重复读取，直接用上次的结果
-	cpuStale = 30 * time.Second       // 上次采样太旧就重新采两次
-	cpuGap   = 300 * time.Millisecond // 重新采样时两次之间的间隔
+	rateReuse = time.Second            // 这么短时间内重复读取，直接用上次的结果
+	rateStale = 30 * time.Second       // 上次采样太旧就重新采两次
+	rateGap   = 300 * time.Millisecond // 重新采样时两次之间的间隔
 )
 
 // Usage 是一项容量数据，单位为字节。
@@ -27,6 +26,14 @@ type Usage struct {
 	Total   uint64  `json:"total"`
 	Used    uint64  `json:"used"`
 	Percent float64 `json:"percent"`
+}
+
+// Network 是所有实体网卡的合计，单位为字节。
+type Network struct {
+	RxPerSec float64 `json:"rx_per_sec"`
+	TxPerSec float64 `json:"tx_per_sec"`
+	RxTotal  uint64  `json:"rx_total"`
+	TxTotal  uint64  `json:"tx_total"`
 }
 
 // Status 是页面每次刷新拿到的数据。读不到的项目为 null，页面显示“—”。
@@ -40,20 +47,36 @@ type Status struct {
 	Memory         *Usage   `json:"memory"`
 	Disk           *Usage   `json:"disk"`
 	Temperature    *float64 `json:"temperature"`
+	Network        *Network `json:"network"`
+
+	// 以下不是每台主机都有，没有时页面不显示
+	Swap       *Usage   `json:"swap"`
+	CPUMHz     *float64 `json:"cpu_mhz"`
+	FanRPM     *float64 `json:"fan_rpm"`
+	SSDTemp    *float64 `json:"ssd_temperature"`
+	LowVoltage *bool    `json:"low_voltage"`
 }
 
-type cpuSample struct {
+// counters 是一次采样得到的累计值，两次之间的差值才是使用率和速度。
+type counters struct {
 	idle, total uint64
+	rx, tx      uint64
+	hasNet      bool
 	at          time.Time
 }
 
-// Monitor 只在有人请求时读取数据，没有后台任务。
+type rates struct {
+	cpu     float64
+	network *Network
+}
+
+// Monitor 读取主机数据。实时数据只在有人请求时读取。
 type Monitor struct {
 	procDir, sysDir, hostDir string
 
-	mu         sync.Mutex
-	last       cpuSample
-	cpuPercent float64
+	mu        sync.Mutex
+	last      counters
+	lastRates rates
 
 	logged sync.Map // 每种错误只记一次，避免每 5 秒写一行日志
 }
@@ -72,11 +95,34 @@ func (m *Monitor) Read() Status {
 
 	s.UptimeSeconds = keep(m, "开机时间", func() (float64, error) { return m.firstNumber("uptime") })
 	s.Load1 = keep(m, "负载", func() (float64, error) { return m.firstNumber("loadavg") })
-	s.CPUPercent = keep(m, "CPU", m.cpu)
+	if r := keep(m, "CPU", m.rates); r != nil {
+		s.CPUPercent, s.Network = &r.cpu, r.network
+	}
 	s.Memory = keep(m, "内存", m.memory)
 	s.Disk = keep(m, "硬盘", m.disk)
 	s.Temperature = keep(m, "温度", m.temperature)
+
+	s.Swap = optional(m.swap)
+	s.CPUMHz = optional(func() (float64, error) { return m.cpuMHz("scaling_cur_freq") })
+	s.FanRPM = optional(func() (float64, error) { return m.hwmon("pwmfan", "fan1_input") })
+	s.SSDTemp = optional(func() (float64, error) {
+		v, err := m.hwmon("nvme", "temp1_input")
+		return round1(v / 1000), err
+	})
+	s.LowVoltage = optional(func() (bool, error) {
+		v, err := m.hwmon("rpi_volt", "in0_lcrit_alarm")
+		return v > 0, err
+	})
 	return s
+}
+
+// optional 用于本来就不一定有的数据，读不到不算错误。
+func optional[T any](read func() (T, error)) *T {
+	v, err := read()
+	if err != nil {
+		return nil
+	}
+	return &v
 }
 
 func keep[T any](m *Monitor, name string, read func() (T, error)) *T {
@@ -125,56 +171,85 @@ func (m *Monitor) firstNumber(file string) (float64, error) {
 	return strconv.ParseFloat(fields[0], 64)
 }
 
-// cpu 用两次采样之间的差值算使用率。
-func (m *Monitor) cpu() (float64, error) {
+// rates 用两次采样之间的差值算 CPU 使用率和网速。
+func (m *Monitor) rates() (rates, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	age := time.Since(m.last.at)
-	if !m.last.at.IsZero() && age < cpuReuse {
-		return m.cpuPercent, nil
+	if !m.last.at.IsZero() && age < rateReuse {
+		return m.lastRates, nil
 	}
-	if m.last.at.IsZero() || age > cpuStale {
-		first, err := m.sampleCPU()
+	if m.last.at.IsZero() || age > rateStale {
+		first, err := m.sample()
 		if err != nil {
-			return 0, err
+			return rates{}, err
 		}
 		m.last = first
-		time.Sleep(cpuGap)
+		time.Sleep(rateGap)
 	}
-	now, err := m.sampleCPU()
+	now, err := m.sample()
 	if err != nil {
-		m.last = cpuSample{}
-		return 0, err
+		m.last = counters{}
+		return rates{}, err
 	}
-	m.cpuPercent = cpuBetween(m.last, now)
+	m.lastRates = ratesBetween(m.last, now)
 	m.last = now
-	return m.cpuPercent, nil
+	return m.lastRates, nil
 }
 
-func (m *Monitor) sampleCPU() (cpuSample, error) {
+func (m *Monitor) sample() (counters, error) {
 	data, err := os.ReadFile(filepath.Join(m.procDir, "stat"))
 	if err != nil {
-		return cpuSample{}, err
+		return counters{}, err
 	}
 	line, _, _ := bytes.Cut(data, []byte("\n"))
-	s, err := parseCPU(string(line))
-	s.at = time.Now()
-	return s, err
+	c, err := parseCPU(string(line))
+	c.rx, c.tx, c.hasNet = m.networkBytes()
+	c.at = time.Now()
+	return c, err
+}
+
+// networkBytes 只算实体网卡。Docker 和 Tailscale 的虚拟网卡走的也是实体网卡，再加会重复。
+func (m *Monitor) networkBytes() (rx, tx uint64, found bool) {
+	for _, nic := range m.physicalNICs() {
+		r, err1 := readNumber(filepath.Join(nic, "statistics/rx_bytes"))
+		t, err2 := readNumber(filepath.Join(nic, "statistics/tx_bytes"))
+		if err1 == nil && err2 == nil {
+			rx, tx, found = rx+uint64(r), tx+uint64(t), true
+		}
+	}
+	return rx, tx, found
+}
+
+func (m *Monitor) physicalNICs() []string {
+	devices, _ := filepath.Glob(filepath.Join(m.sysDir, "class/net/*/device"))
+	for i, d := range devices {
+		devices[i] = filepath.Dir(d)
+	}
+	return devices
+}
+
+func readNumber(path string) (float64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseFloat(strings.TrimSpace(string(data)), 64)
 }
 
 // parseCPU 解析 /proc/stat 第一行：cpu user nice system idle iowait irq softirq steal …
 // 后面的 guest 已经算在 user 里，不能重复加。
-func parseCPU(line string) (cpuSample, error) {
+func parseCPU(line string) (counters, error) {
 	fields := strings.Fields(line)
 	if len(fields) < 6 || fields[0] != "cpu" {
-		return cpuSample{}, errors.New("/proc/stat 格式不对")
+		return counters{}, errors.New("/proc/stat 格式不对")
 	}
-	var s cpuSample
+	var s counters
 	for i, f := range fields[1:min(len(fields), 9)] {
 		n, err := strconv.ParseUint(f, 10, 64)
 		if err != nil {
-			return cpuSample{}, err
+			return counters{}, err
 		}
 		s.total += n
 		if i == 3 || i == 4 {
@@ -184,41 +259,66 @@ func parseCPU(line string) (cpuSample, error) {
 	return s, nil
 }
 
-func cpuBetween(a, b cpuSample) float64 {
-	total := float64(b.total) - float64(a.total)
-	idle := float64(b.idle) - float64(a.idle)
-	if total <= 0 {
-		return 0
+func ratesBetween(a, b counters) rates {
+	var r rates
+	if total := float64(b.total) - float64(a.total); total > 0 {
+		busy := total - (float64(b.idle) - float64(a.idle))
+		r.cpu = round1(min(max(100*busy/total, 0), 100))
 	}
-	return round1(min(max(100*(total-idle)/total, 0), 100))
+	if a.hasNet && b.hasNet {
+		r.network = &Network{RxTotal: b.rx, TxTotal: b.tx}
+		// 网卡被拔掉或重置时累计值会变小，这一次就当作没有流量
+		if seconds := b.at.Sub(a.at).Seconds(); seconds > 0 {
+			if b.rx >= a.rx {
+				r.network.RxPerSec = math.Round(float64(b.rx-a.rx) / seconds)
+			}
+			if b.tx >= a.tx {
+				r.network.TxPerSec = math.Round(float64(b.tx-a.tx) / seconds)
+			}
+		}
+	}
+	return r
 }
 
 func (m *Monitor) memory() (Usage, error) {
-	f, err := os.Open(filepath.Join(m.procDir, "meminfo"))
+	info, err := m.meminfo()
 	if err != nil {
 		return Usage{}, err
 	}
-	defer f.Close()
+	return usage(info["MemTotal:"], info["MemAvailable:"])
+}
 
-	var total, available uint64
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 2 {
-			continue
-		}
-		switch fields[0] {
-		case "MemTotal:":
-			total, _ = strconv.ParseUint(fields[1], 10, 64)
-		case "MemAvailable:":
-			available, _ = strconv.ParseUint(fields[1], 10, 64)
-		}
+func (m *Monitor) swap() (Usage, error) {
+	info, err := m.meminfo()
+	if err != nil {
+		return Usage{}, err
 	}
+	return usage(info["SwapTotal:"], info["SwapFree:"])
+}
+
+func usage(total, available uint64) (Usage, error) {
 	if total == 0 || available > total {
-		return Usage{}, errors.New("/proc/meminfo 格式不对")
+		return Usage{}, errors.New("没有这项数据")
 	}
 	used := total - available
-	return Usage{Total: total * 1024, Used: used * 1024, Percent: percent(used, total)}, nil
+	return Usage{Total: total, Used: used, Percent: percent(used, total)}, nil
+}
+
+// meminfo 返回 /proc/meminfo 的内容，单位换算成字节。
+func (m *Monitor) meminfo() (map[string]uint64, error) {
+	data, err := os.ReadFile(filepath.Join(m.procDir, "meminfo"))
+	if err != nil {
+		return nil, err
+	}
+	info := map[string]uint64{}
+	for line := range strings.Lines(string(data)) {
+		if fields := strings.Fields(line); len(fields) >= 2 {
+			if kb, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
+				info[fields[0]] = kb * 1024
+			}
+		}
+	}
+	return info, nil
 }
 
 // disk 对从宿主机挂进来的文件查容量，得到的就是宿主机系统盘。算法和 df 一致。
@@ -261,6 +361,22 @@ func (m *Monitor) temperature() (float64, error) {
 		return 0, errors.New("没有可用的温度传感器")
 	}
 	return best, nil
+}
+
+// hwmon 按传感器名称读取数值，例如 pwmfan 的 fan1_input。
+func (m *Monitor) hwmon(sensor, file string) (float64, error) {
+	names, _ := filepath.Glob(filepath.Join(m.sysDir, "class/hwmon/hwmon*/name"))
+	for _, path := range names {
+		if name, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(name)) == sensor {
+			return readNumber(filepath.Join(filepath.Dir(path), file))
+		}
+	}
+	return 0, errors.New("没有这个传感器：" + sensor)
+}
+
+func (m *Monitor) cpuMHz(file string) (float64, error) {
+	khz, err := readNumber(filepath.Join(m.sysDir, "devices/system/cpu/cpu0/cpufreq", file))
+	return khz / 1000, err
 }
 
 func percent(used, total uint64) float64 { return round1(100 * float64(used) / float64(total)) }

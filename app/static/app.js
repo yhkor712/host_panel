@@ -1,5 +1,6 @@
 const REFRESH_MS = 5000;
 const COUNTDOWN_S = 10;
+const NOTICE_MS = 10000;
 const POWER_TIMEOUT_MS = 3 * 60 * 1000; // 这么久还没关掉，就提示可能没成功
 
 const $ = (id) => document.getElementById(id);
@@ -51,7 +52,9 @@ let status = null;
 let failures = 0;
 let pollTimer = null;
 let fetchSeq = 0;
+let noticeTimer = null;
 let countdown = null; // { action, deadline, timer }
+const onRefresh = []; // 每次刷新后执行，由 trends.js 和 network.js 加入
 let sent = null; // 已发出的关机 / 重启：{ action, at, uptime, wentOffline }
 
 /* ---------- 主题 ---------- */
@@ -81,6 +84,40 @@ function usageText(usage) {
   return `${gb(usage.used)} / ${gb(usage.total)} GB`;
 }
 
+function sizeText(bytes) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let n = bytes;
+  let i = 0;
+  while (n >= 1000 && i < units.length - 1) {
+    n /= 1024;
+    i += 1;
+  }
+  return `${i === 0 || n >= 100 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
+}
+
+// 填入一组“名称：内容”，没有内容的行不显示
+function fillRows(list, rows) {
+  list.replaceChildren(
+    ...rows
+      .filter(([, value]) => value)
+      .map(([name, value, note]) => {
+        const row = document.createElement("div");
+        const dt = document.createElement("dt");
+        const dd = document.createElement("dd");
+        dt.textContent = name;
+        dd.textContent = value;
+        if (note) {
+          const small = document.createElement("span");
+          small.className = "row-note";
+          small.textContent = note;
+          dd.append(small);
+        }
+        row.append(dt, dd);
+        return row;
+      }),
+  );
+}
+
 function uptimeText(seconds) {
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
@@ -102,6 +139,49 @@ function buildMetrics() {
       <div class="metric-detail"></div>`;
     $("metrics").append(card);
   }
+  const net = document.createElement("div");
+  net.className = "metric metric-wide";
+  net.innerHTML = ["rx", "tx"]
+    .map(
+      (key) => `
+      <div>
+        <div class="metric-label">${key === "rx" ? "↓ 下载" : "↑ 上传"}</div>
+        <div class="metric-value" id="${key}Rate">—</div>
+        <div class="metric-detail" id="${key}Total"></div>
+      </div>`,
+    )
+    .join("");
+  $("metrics").append(net);
+}
+
+function renderSpeeds() {
+  const net = status.network;
+  for (const key of ["rx", "tx"]) {
+    const [number, unit] = net ? sizeText(net[`${key}_per_sec`]).split(" ") : ["—", ""];
+    const small = document.createElement("span");
+    small.className = "metric-unit";
+    small.textContent = unit && `${unit}/s`;
+    $(`${key}Rate`).replaceChildren(number, small);
+    $(`${key}Total`).textContent = net ? `开机以来 ${sizeText(net[`${key}_total`])}` : "读不到数据";
+  }
+}
+
+function renderDetails() {
+  const hw = info.hardware;
+  if (!hw) return;
+  const ghz = (mhz) => (mhz / 1000).toFixed(1);
+  const speed = [status.cpu_mhz, hw.max_mhz].filter((v) => v != null).map(ghz).join(" / ");
+  const bootedAt = status.uptime_seconds == null ? null : new Date(Date.now() - status.uptime_seconds * 1000);
+  fillRows($("details"), [
+    ["机型", hw.model],
+    ["处理器", `${hw.cores} 核${speed && ` · ${speed} GHz`}`],
+    ["供电", status.low_voltage == null ? "" : status.low_voltage ? "电压过低" : "正常"],
+    ["风扇", status.fan_rpm == null ? "" : status.fan_rpm > 0 ? `${Math.round(status.fan_rpm)} 转/分` : "没有转动"],
+    ["固态硬盘温度", status.ssd_temperature == null ? "" : `${Math.round(status.ssd_temperature)}°C`],
+    ["交换分区", status.swap ? usageText(status.swap) : ""],
+    ["内核", hw.kernel],
+    ["开机时间", bootedAt?.toLocaleString("zh-CN", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" })],
+  ]);
 }
 
 function renderMetrics() {
@@ -147,19 +227,25 @@ function render() {
       status.uptime_seconds == null ? "" : `已开机 ${uptimeText(status.uptime_seconds)}`,
     ].filter(Boolean).join(" · ");
     renderMetrics();
+    renderSpeeds();
+    renderDetails();
   } else if (offline) {
     $("hostName").textContent = "连不上主机";
   }
   $("rebootHint").classList.toggle("hidden", !(status?.reboot_required && !sent));
+  $("voltageHint").classList.toggle("hidden", !status?.low_voltage);
 
   for (const [action, { button }] of Object.entries(ACTIONS)) {
     button.disabled = !online || !infoLoaded || sent !== null || action in info.power_errors;
   }
 }
 
-function showNotice(text, kind = "info") {
+// done 表示事情已经结束，提示过一会儿自动消失
+function showNotice(text, kind = "info", done = false) {
+  clearTimeout(noticeTimer);
   $("notice").textContent = text;
   $("notice").className = text ? `notice ${kind}` : "notice hidden";
+  if (done) noticeTimer = setTimeout(() => showNotice(""), NOTICE_MS);
 }
 
 function renderInfo() {
@@ -205,9 +291,11 @@ async function refresh() {
   } catch {
     if (seq !== fetchSeq) return;
     failures += 1;
+    if (failures >= 2) infoLoaded = false; // 重新连上后，IP 等信息可能已经变了
   }
   followUp();
   render();
+  for (const hook of onRefresh) hook(failures === 0);
 }
 
 // 发出关机 / 重启之后，根据连线情况更新提示
@@ -225,7 +313,7 @@ function followUp() {
   }
   const rebooted = status.uptime_seconds != null && sent.uptime != null && status.uptime_seconds < sent.uptime;
   if (rebooted) {
-    showNotice(sent.action === "reboot" ? "重启完成" : "主机已重新开机");
+    showNotice(sent.action === "reboot" ? "重启完成" : "主机已重新开机", "info", true);
     sent = null;
   } else if (Date.now() - sent.at > POWER_TIMEOUT_MS) {
     showNotice(`${name}命令已发出，但主机还在运行，可能没有成功`, "error");
@@ -300,7 +388,7 @@ function cancelPower(reason) {
   const wasCounting = countdown !== null;
   stopCountdown();
   if ($("dialog").open) $("dialog").close();
-  if (wasCounting) showNotice(reason);
+  if (wasCounting) showNotice(reason, "info", true);
 }
 
 async function sendPower(action) {
@@ -321,7 +409,7 @@ async function sendPower(action) {
     }
   } catch (err) {
     // 主机关得太快时可能收不到回应，所以网络错误先当作已发出，由后续刷新判断
-    if (err instanceof TypeError) return;
+    if (err instanceof TypeError || err.name === "TimeoutError") return;
     sent = null;
     showNotice(`${name}失败：${err.message}`, "error");
     render();
@@ -354,4 +442,5 @@ applyTheme(
     (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"),
 );
 buildMetrics();
-startPolling();
+// 等 trends.js 和 network.js 也加载好再开始
+document.addEventListener("DOMContentLoaded", startPolling);

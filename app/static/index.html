@@ -35,6 +35,7 @@
 
     <p id="notice" class="notice hidden" role="status"></p>
     <p id="rebootHint" class="notice hidden">系统更新后需要重启才能生效</p>
+    <p id="voltageHint" class="notice hidden">供电电压过低，可能自动降速或不稳定。建议换电源或电源线</p>
 
     <section id="metrics" class="metrics" aria-label="主机数据"></section>
 
@@ -49,6 +50,35 @@
       </button>
     </section>
     <p id="powerError" class="power-error hidden"></p>
+
+    <section class="panel" aria-labelledby="trendsTitle">
+      <div class="panel-head">
+        <h3 id="trendsTitle">走势</h3>
+        <span id="trendsTime" class="trends-time"></span>
+        <div class="segmented" role="group" aria-label="时间范围">
+          <button type="button" data-range="1h" aria-pressed="true">1 小时</button>
+          <button type="button" data-range="24h" aria-pressed="false">24 小时</button>
+        </div>
+      </div>
+      <div id="trends"></div>
+      <p id="trendsEmpty" class="panel-note hidden">刚开始记录，一两分钟后会有曲线</p>
+    </section>
+
+    <section class="panel" aria-labelledby="networkTitle">
+      <div class="panel-head">
+        <h3 id="networkTitle">网络</h3>
+        <button id="wifiBtn" type="button" class="hidden">
+          <svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.86a10 10 0 0 1 14 0"/><path d="M8.5 16.43a5 5 0 0 1 7 0"/></svg>
+          设置 WiFi
+        </button>
+      </div>
+      <dl id="network" class="rows"></dl>
+    </section>
+
+    <section class="panel" aria-labelledby="detailsTitle">
+      <div class="panel-head"><h3 id="detailsTitle">主机详情</h3></div>
+      <dl id="details" class="rows"></dl>
+    </section>
 
     <nav id="links" class="links hidden" aria-label="其他工具"></nav>
   </main>
@@ -65,6 +95,34 @@
     </div>
   </dialog>
 
+  <dialog id="wifiDialog" aria-labelledby="wifiTitle">
+    <div class="dialog-body">
+      <h2 id="wifiTitle">设置 WiFi</h2>
+      <p class="dialog-text">切换时主机会断线一会儿。如果连不上，2 分钟内会自动恢复现在的网络。</p>
+      <div id="wifiList" class="wifi-list" aria-live="polite"></div>
+      <form id="wifiForm" class="wifi-form hidden">
+        <label id="wifiNameField">WiFi 名称
+          <input id="wifiName" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </label>
+        <label id="wifiPasswordField"><span id="wifiPasswordLabel">密码</span>
+          <input id="wifiPassword" type="password" maxlength="63" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </label>
+        <label id="wifiShowField" class="check"><input id="wifiShow" type="checkbox"> 显示密码</label>
+        <p id="wifiError" class="form-error hidden" role="alert"></p>
+        <div class="form-actions">
+          <button id="wifiBack" type="button">返回</button>
+          <button id="wifiConnect" type="submit" class="primary">连接</button>
+        </div>
+      </form>
+      <div id="wifiListActions" class="form-actions">
+        <button id="wifiOther" type="button">其他网络</button>
+        <button id="wifiClose" type="button">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
   <script src="/static/app.js"></script>
+  <script src="/static/trends.js"></script>
+  <script src="/static/network.js"></script>
 </body>
 </html>
