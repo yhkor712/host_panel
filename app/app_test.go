@@ -750,13 +750,13 @@ func TestUpdater(t *testing.T) {
 	if err := u.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if s := finished(u); !strings.Contains(s.Error, "一样") || strings.Join(ran, "\n") != base+"pull|host_panel\n"+base+"up|--detach|host_panel" {
+	if s := finished(u); !strings.Contains(s.Error, "没有新镜像") || strings.Join(ran, "\n") != base+"pull|host_panel\n"+base+"up|--detach|host_panel" {
 		t.Errorf("得到 %+v，执行了\n%s", s, strings.Join(ran, "\n"))
 	}
 	ran, fail["pull"] = nil, errors.New("x")
 	u = create()
 	u.Start()
-	if s := finished(u); !strings.Contains(s.Error, "没有下载成功") || len(ran) != 1 {
+	if s := finished(u); !strings.Contains(s.Error, "镜像下载失败") || len(ran) != 1 {
 		t.Errorf("下载失败时 %+v %v", s, ran)
 	}
 	u.state.Running = true

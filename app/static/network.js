@@ -19,13 +19,13 @@ const signalPercent = (dbm) => Math.min(Math.max(2 * (dbm + 100), 0), 100);
 
 function nicRow(nic) {
   const name = `${nic.wifi ? "WiFi" : "有线"}（${nic.name}）`;
-  if (!nic.connected) return [name, "没有连接"];
+  if (!nic.connected) return [name, "未连接"];
   const notes = [
     nic.ssid,
     nic.signal_dbm != null && signalText(signalPercent(nic.signal_dbm)),
     nic.speed_mbps && (nic.speed_mbps >= 1000 ? `${nic.speed_mbps / 1000} Gbps` : `${nic.speed_mbps} Mbps`),
   ];
-  return [name, nic.ips.join("、") || "没有 IP 地址", [notes.filter(Boolean).join("，"), nic.mac.toUpperCase()]];
+  return [name, nic.ips.join("、") || "无 IP", [notes.filter(Boolean).join("，"), nic.mac.toUpperCase()]];
 }
 
 async function loadNetwork() {
@@ -49,7 +49,7 @@ async function loadNetwork() {
 async function loadWifi() {
   wifi = await getJSON("/api/wifi");
   $("wifiBtn").classList.toggle("hidden", !wifi.available);
-  $("wifiReason").textContent = wifi.reason && `这里不能设置 WiFi：${wifi.reason}`;
+  $("wifiReason").textContent = wifi.reason && `WiFi 设置不可用：${wifi.reason}`;
   $("wifiReason").classList.toggle("hidden", !wifi.reason);
   if ($("wifiDialog").open) renderWifiList();
 }
@@ -57,7 +57,7 @@ async function loadWifi() {
 function renderWifiList() {
   const list = $("wifiList");
   if (wifi.networks.length === 0) {
-    list.textContent = "正在搜索…";
+    list.textContent = "搜索中…";
     return;
   }
   const focused = document.activeElement?.dataset?.ssid;
@@ -72,9 +72,9 @@ function renderWifiList() {
       name.textContent = network.ssid;
       note.className = "row-note";
       note.textContent = [
-        network.active && "正在使用",
+        network.active && "已连接",
         !network.active && network.saved && "已保存",
-        network.security === "open" && "没有密码",
+        network.security === "open" && "开放",
         network.security === "unsupported" && "不支持",
         signalText(network.signal),
       ].filter(Boolean).join("，");
@@ -101,12 +101,14 @@ async function openWifi() {
 
 function showWifiList() {
   wifiChoice = null;
-  $("wifiTitle").textContent = "设置 WiFi";
+  $("wifiTitle").textContent = "WiFi 设置";
   // 用 WiFi 的 IP 打开时，换网络后 IP 可能会变，页面连不回来就会自动恢复，等于换不了
   const byWifiIP = nics.some((nic) => nic.wifi && nic.ips.includes(location.hostname));
-  $("wifiHelp").textContent =
-    `切换时主机的 WiFi 会断开一会儿。如果连不上，2 分钟内会自动恢复现在的网络。${wifi.note}` +
-    (byWifiIP ? "你现在用的是主机的 WiFi IP，换网络后它可能会变。请先改用主机名、有线网络的 IP 或 Tailscale 地址打开。" : "");
+  $("wifiHelp").textContent = [
+    "连接失败时，2 分钟内自动恢复原网络",
+    wifi.note,
+    byWifiIP && "当前通过 WiFi IP 访问，切换后可能失效，请改用主机名、有线 IP 或 Tailscale",
+  ].filter(Boolean).join("\n");
   $("wifiForm").classList.add("hidden");
   $("wifiList").classList.remove("hidden");
   $("wifiListActions").classList.remove("hidden");
@@ -124,7 +126,7 @@ function showWifiForm(network) {
   $("wifiPasswordField").classList.toggle("hidden", !needsPassword);
   $("wifiShowField").classList.toggle("hidden", !needsPassword);
   $("wifiPasswordLabel").textContent =
-    manual ? "WiFi 密码（没有就留空）" : network.saved ? "WiFi 密码（留空就用已保存的）" : "WiFi 密码";
+    manual ? "WiFi 密码（可留空）" : network.saved ? "WiFi 密码（留空则沿用）" : "WiFi 密码";
   $("wifiName").value = "";
   $("wifiPassword").value = "";
   $("wifiPanelPassword").value = "";
@@ -166,9 +168,9 @@ async function submitWifi(event) {
     });
     wifiSwitch = { ssid, at: Date.now() };
     $("wifiDialog").close();
-    showNotice(`正在切换到 ${ssid}，暂时连不上是正常的，请不要关闭页面`);
+    showNotice(`正在切换到 ${ssid}，请勿关闭页面`);
   } catch (err) {
-    showWifiError(err instanceof TypeError || err.name === "TimeoutError" ? "连不上主机，请稍后再试" : err.message);
+    showWifiError(err instanceof TypeError || err.name === "TimeoutError" ? "无法连接主机" : err.message);
   } finally {
     $("wifiConnect").disabled = false;
   }
@@ -181,7 +183,7 @@ async function followWifiSwitch(online) {
   const current = wifiSwitch;
   if (!online) {
     if (Date.now() - current.at > WIFI_GIVE_UP_MS) {
-      showNotice("主机一直没有恢复连接，请到机器旁边检查", "error");
+      showNotice("主机未恢复连接，请在本地检查", "error");
       wifiSwitch = null;
     }
     return;
@@ -197,8 +199,8 @@ async function followWifiSwitch(online) {
   }
   if (wifiSwitch !== current || wifi.switching) return;
   wifiSwitch = null;
-  if (wifi.last?.ok) showNotice(`已连上 ${wifi.last.ssid}${wifi.last.note && `。${wifi.last.note}`}`, "info", !wifi.last.note);
-  else showNotice(`没有切换到 ${current.ssid}：${wifi.last?.error ?? "主机重新启动过，请检查现在的网络"}`, "error");
+  if (wifi.last?.ok) showNotice(`已连接 ${wifi.last.ssid}${wifi.last.note && `，${wifi.last.note}`}`, "info", !wifi.last.note);
+  else showNotice(`切换到 ${current.ssid} 失败：${wifi.last?.error ?? "主机已重启，请检查当前网络"}`, "error");
   loadNetwork();
 }
 

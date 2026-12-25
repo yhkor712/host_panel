@@ -103,7 +103,7 @@ sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 
 ## WiFi
 
-有 WiFi 网卡的主机会出现“设置 WiFi”按钮。程序会自动判断由谁管理：
+有 WiFi 网卡的主机会出现“WiFi 设置”按钮。程序会自动判断由谁管理：
 
 | | NetworkManager | wpa_supplicant + netplan |
 |---|---|---|

@@ -8,17 +8,19 @@ let updateLoadedAt = 0;
 let checkingUpdate = false;
 let updateStarted = 0; // 正在更新时，是开始的时间
 
-function updateText() {
-  if (updateStarted) return "正在更新…";
-  if (checkingUpdate) return "正在检查…";
-  if (!update || update.error) return ""; // 出错的原因另外显示一行
-  return update.available ? `有新版本 ${update.latest}` : "已是最新版";
+const isLatest = () => Boolean(update && !update.error && !update.available && !updateStarted);
+
+// 检查和更新的进度只写在按钮上，不在别处重复
+function updateLabel() {
+  if (updateStarted) return "更新中…";
+  if (checkingUpdate) return "检查中…";
+  return update?.available ? `更新到 ${update.latest}` : "检查更新";
 }
 
 function renderUpdate() {
   const button = $("updateBtn");
   const available = Boolean(update?.available);
-  button.textContent = available ? `更新到 ${update.latest}` : "检查更新";
+  button.textContent = updateLabel();
   button.classList.toggle("primary", available);
   button.disabled =
     status === null || failures > 0 || checkingUpdate || updateStarted > 0 || (available && !info.password_set);
@@ -36,7 +38,7 @@ async function loadUpdate(force = false) {
     });
     if (update.running && !updateStarted) updateStarted = Date.now(); // 在别的设备上开始的
   } catch {
-    update = { latest: "", available: false, running: false, error: "没有查到，请稍后再试" };
+    update = { latest: "", available: false, running: false, error: "检查失败" };
   } finally {
     checkingUpdate = false;
     renderUpdate();
@@ -45,8 +47,8 @@ async function loadUpdate(force = false) {
 
 function askUpdate() {
   askPassword({
-    title: `把面板更新到 ${update.latest}？`,
-    text: "面板会重新启动，几秒钟打不开，走势也会重新开始记录。主机和其他服务不受影响。",
+    title: `更新到 ${update.latest}？`,
+    text: "面板将重启，其他服务不受影响",
     button: "更新",
     kind: "primary",
     onPassword: startUpdate,
@@ -57,7 +59,7 @@ async function startUpdate(password) {
   closePowerDialog();
   updateStarted = Date.now();
   renderUpdate();
-  showNotice(`正在更新到 ${update.latest}，完成后页面会自动刷新`);
+  showNotice(`正在更新到 ${update.latest}…`);
   try {
     await getJSON("/api/update", {
       method: "POST",
@@ -72,7 +74,7 @@ async function startUpdate(password) {
 
 function stopUpdate(reason) {
   updateStarted = 0;
-  showNotice(`没有更新：${reason}`, "error");
+  showNotice(`更新失败：${reason}`, "error");
   renderUpdate();
 }
 
@@ -80,7 +82,7 @@ function stopUpdate(reason) {
 async function followUpdate(online) {
   if (!updateStarted) return;
   if (Date.now() - updateStarted > UPDATE_GIVE_UP_MS) {
-    stopUpdate("等太久没有完成，请在主机上检查");
+    stopUpdate("超时");
     return;
   }
   if (!online) return;
@@ -89,7 +91,7 @@ async function followUpdate(online) {
   } catch {
     return; // 可能刚好在重启，下次再看
   }
-  if (updateStarted && !update.running) stopUpdate(update.error || "面板重新启动过，但版本没有变");
+  if (updateStarted && !update.running) stopUpdate(update.error || "版本未变化");
 }
 
 $("updateBtn").addEventListener("click", () => (update?.available ? askUpdate() : loadUpdate(true)));

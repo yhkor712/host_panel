@@ -33,20 +33,20 @@ var colorPattern = regexp.MustCompile(`^(#[0-9a-f]{6})?$`)
 func (s Settings) validate() error {
 	for _, port := range []*int{s.DockgePort, s.CockpitPort} {
 		if port != nil && (*port < 0 || *port > 65535) {
-			return inputError{"端口应为 1 到 65535"}
+			return inputError{"端口范围为 1–65535"}
 		}
 	}
 	for _, c := range []ThemeColors{s.Colors.Dark, s.Colors.Light} {
 		if !colorPattern.MatchString(c.Accent) || !colorPattern.MatchString(c.Background) {
-			return inputError{"颜色应为 #4f8cff 这种格式"}
+			return inputError{"颜色格式应为 #RRGGBB"}
 		}
 	}
 	return nil
 }
 
 var (
-	errCannotSave  = errors.New("设置不能保存。请在 docker-compose.yml 的 volumes 里加上 ./data:/data，再重新启动面板")
-	errDataNoWrite = errors.New("设置不能保存。请在主机上运行 sudo chown root data，让面板能写入 data 文件夹")
+	errCannotSave  = errors.New("无法保存：docker-compose.yml 未挂载 ./data:/data")
+	errDataNoWrite = errors.New("无法保存：data 目录不可写，请运行 sudo chown root data")
 )
 
 type settingsStore struct {

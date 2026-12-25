@@ -28,23 +28,23 @@ const GAUGES = [
   {
     label: "温度", format: degreeText, min: 30, max: 90, warning: 70, critical: 80,
     now: (s) => s.temperature,
-    notes: (s) => [s.fan_rpm != null && (s.fan_rpm > 0 ? `风扇 ${Math.round(s.fan_rpm)} 转/分` : "风扇没有转动")],
+    notes: (s) => [s.fan_rpm != null && (s.fan_rpm > 0 ? `风扇 ${Math.round(s.fan_rpm)} RPM` : "风扇停转")],
   },
   {
     label: "下载", format: speedText, min: 0, max: 10240,
     now: (s) => s.network?.rx_per_sec,
-    notes: (s) => [s.network && `开机以来 ${sizeText(s.network.rx_total)}`],
+    notes: (s) => [s.network && `累计 ${sizeText(s.network.rx_total)}`],
   },
   {
     label: "上传", format: speedText, min: 0, max: 10240,
     now: (s) => s.network?.tx_per_sec,
-    notes: (s) => [s.network && `开机以来 ${sizeText(s.network.tx_total)}`],
+    notes: (s) => [s.network && `累计 ${sizeText(s.network.tx_total)}`],
   },
   {
     // 硬盘变化很慢，用用量条代替走势
     label: "硬盘", format: percentText, bar: true, warning: 80, critical: 90,
     now: (s) => s.disk?.percent,
-    notes: (s) => [usageText(s.disk), s.ssd_temperature != null && `固态硬盘 ${Math.round(s.ssd_temperature)}°C`],
+    notes: (s) => [usageText(s.disk), s.ssd_temperature != null && `SSD ${Math.round(s.ssd_temperature)}°C`],
   },
 ];
 
@@ -97,7 +97,7 @@ function renderGauges() {
     r.unit.textContent = unit;
     r.level.textContent = LEVEL_TEXT[level] ?? "";
     if (status) {
-      const notes = gauge.now(status) == null ? ["读不到数据"] : gauge.notes(status).filter(Boolean);
+      const notes = gauge.now(status) == null ? ["无数据"] : gauge.notes(status).filter(Boolean);
       r.notes.replaceChildren(
         ...notes.map((text) => {
           const span = document.createElement("span");
@@ -129,7 +129,7 @@ const chartReady = () => chartData !== null && chartData.points.length >= 2;
 function drawCharts() {
   if (!chartData) return;
   if (!chartReady()) {
-    $("axis").textContent = "刚开始记录，一两分钟后会有曲线";
+    $("axis").textContent = "正在收集数据";
     return;
   }
   // 刚开始记录时不显示一大片空白，但至少显示 10 分钟
@@ -170,7 +170,7 @@ function drawChart(r, index, from, to) {
 
   const root = svg("svg", {
     width, height: CHART_HEIGHT, viewBox: `0 0 ${width} ${CHART_HEIGHT}`, role: "img",
-    "aria-label": `${gauge.label}走势，${range.innerText.replace("\n", "，") || "没有数据"}`,
+    "aria-label": `${gauge.label}走势，${range.innerText.replace("\n", "，") || "无数据"}`,
   });
   for (const lineY of [0.5, CHART_HEIGHT - 0.5]) {
     root.append(svg("line", { class: "chart-grid", x1: 0, x2: width, y1: lineY, y2: lineY }));
@@ -286,7 +286,7 @@ $("gauges").addEventListener("pointerdown", pickPoint);
 $("gauges").addEventListener("pointerleave", () => cursor !== null && moveCursor(null));
 $("gauges").tabIndex = 0;
 $("gauges").setAttribute("role", "group");
-$("gauges").setAttribute("aria-label", "运行状态，用左右方向键查看之前的数值");
+$("gauges").setAttribute("aria-label", "运行状态，左右方向键查看历史数值");
 $("gauges").addEventListener("keydown", (event) => {
   const move = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
   if (!move || !chartReady()) return;

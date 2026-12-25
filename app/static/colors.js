@@ -58,9 +58,9 @@ function colorProblem(theme, { accent, background }) {
   const surface = surfaceOf(theme, background);
   const backs = [background || base.background, surface];
   if (base.texts.some((text) => backs.some((back) => contrast(text, back) < 4.5))) {
-    return theme === "dark" ? "深色主题的背景太亮，文字会看不清楚" : "浅色主题的背景太暗，文字会看不清楚";
+    return theme === "dark" ? "深色背景过亮，文字对比度不足" : "浅色背景过暗，文字对比度不足";
   }
-  return contrast(accent || base.accent, surface) < 3 ? "主色和背景太接近，曲线会看不清楚" : "";
+  return contrast(accent || base.accent, surface) < 3 ? "主色与背景对比度不足" : "";
 }
 
 // 记在浏览器里，下次打开时不会先闪一下默认配色

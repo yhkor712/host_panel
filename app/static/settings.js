@@ -116,9 +116,9 @@ async function saveSettings(event) {
     info.settings = structuredClone(next);
     settingsChanged = false;
     renderInfo();
-    showNotice("设置已保存", "info", true);
+    showNotice("已保存", "info", true);
   } catch (err) {
-    showSettingsError(err instanceof TypeError || err.name === "TimeoutError" ? "连不上主机，请稍后再试" : err.message);
+    showSettingsError(err instanceof TypeError || err.name === "TimeoutError" ? "无法连接主机" : err.message);
   } finally {
     $("settingsSave").disabled = false;
   }

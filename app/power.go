@@ -29,7 +29,7 @@ func (l logind) call(method string, args []any, out ...any) error {
 	defer cancel()
 	conn, err := dbus.Connect("unix:path="+l.socket, dbus.WithContext(ctx))
 	if err != nil {
-		return fmt.Errorf("连不上宿主机的 D-Bus：%w", err)
+		return fmt.Errorf("无法连接 D-Bus：%w", err)
 	}
 	defer conn.Close()
 	return conn.Object("org.freedesktop.login1", "/org/freedesktop/login1").
@@ -43,7 +43,7 @@ func (l logind) Can(action string) error {
 		return err
 	}
 	if answer != "yes" {
-		return fmt.Errorf("系统不允许（%s）", answer)
+		return fmt.Errorf("系统拒绝（%s）", answer)
 	}
 	return nil
 }

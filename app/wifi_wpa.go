@@ -82,7 +82,7 @@ func (b wpaBackend) do(command string) error {
 }
 
 func (wpaBackend) note() string {
-	return "重启主机后，会在保存过的 WiFi 里自动选信号好的。"
+	return "主机重启后，可能连接其他已保存的网络"
 }
 
 func (b wpaBackend) scan() error {
@@ -207,7 +207,7 @@ func (b wpaBackend) status() (map[string]string, error) {
 func (b wpaBackend) start(req WiFiRequest, security string, useSaved bool) (wifiAttempt, error) {
 	if security == securitySAE && strings.ContainsAny(req.Password, `"#\`) {
 		// netplan 不会转义这些字符，写进去会让整个 WiFi 配置失效
-		return nil, inputError{`这台主机上，WPA3 的密码不能包含 " # \`}
+		return nil, inputError{`WPA3 密码不支持 " # \`}
 	}
 	status, err := b.status()
 	if err != nil {
@@ -242,7 +242,7 @@ func (a *wpaAttempt) connect() error {
 			return err
 		}
 		if _, err := strconv.Atoi(id); err != nil {
-			return errors.New("不能添加网络：" + id)
+			return errors.New("添加网络失败：" + id)
 		}
 		for _, setting := range a.settings() {
 			if err := b.do("SET_NETWORK " + id + " " + setting); err != nil {
@@ -284,7 +284,7 @@ func (a *wpaAttempt) selectAndWait(id string) error {
 		if status["wpa_state"] != "COMPLETED" || status["id"] != id {
 			settled = time.Time{}
 			if text, _ := b.ask("LIST_NETWORKS"); wrongPassword(text, id) {
-				return errors.New("密码可能不对")
+				return errors.New("密码可能有误")
 			}
 			continue
 		}
@@ -298,9 +298,9 @@ func (a *wpaAttempt) selectAndWait(id string) error {
 		}
 	}
 	if associated {
-		return errors.New("没有拿到 IP 地址")
+		return errors.New("无法获取 IP 地址")
 	}
-	return errors.New("找不到这个 WiFi，或者信号太弱")
+	return errors.New("未找到该网络或信号过弱")
 }
 
 // wrongPassword 看 wpa_supplicant 是不是因为验证失败暂停了这个网络。
@@ -329,14 +329,14 @@ func (a *wpaAttempt) keep() (string, error) {
 	if a.useSaved {
 		return "", nil
 	}
-	const notSaved = "已连上，但没能保存，重启主机后会回到原来的网络："
+	const notSaved = "未保存，主机重启后将恢复原网络："
 	if err := a.writeNetplan(a.accessPoint()); err != nil {
 		return notSaved + err.Error(), nil
 	}
 	// 让 wpa_supplicant 读一次新配置。读不了就撤销，否则下次开机整个 WiFi 都会连不上
 	if err := a.backend.do("RECONFIGURE"); err != nil {
 		if undoErr := a.writeNetplan(nil); undoErr != nil {
-			err = fmt.Errorf("%w；撤销也失败了：%v", err, undoErr)
+			err = fmt.Errorf("%w；撤销失败：%v", err, undoErr)
 		}
 		return notSaved + err.Error(), nil
 	}
@@ -345,7 +345,7 @@ func (a *wpaAttempt) keep() (string, error) {
 		err = a.selectAndWait(saved[a.req.SSID])
 	}
 	if err != nil {
-		return "已经保存，但重新连接时出错：" + err.Error(), nil
+		return "已保存，重新连接失败：" + err.Error(), nil
 	}
 	return "", nil
 }

@@ -15,9 +15,9 @@ const (
 )
 
 var (
-	errNoPassword       = errors.New("还没有设置面板密码，请先设置 PANEL_PASSWORD")
-	errWrongPassword    = errors.New("面板密码不对")
-	errTooManyPasswords = errors.New("面板密码输错太多次，请 1 分钟后再试")
+	errNoPassword       = errors.New("未设置 PANEL_PASSWORD")
+	errWrongPassword    = errors.New("面板密码错误")
+	errTooManyPasswords = errors.New("错误次数过多，请 1 分钟后重试")
 )
 
 // passwordGuard 检查面板密码。每个来源分开计算输错次数，这样别人乱试不会锁住你。

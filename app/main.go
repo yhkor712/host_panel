@@ -162,14 +162,14 @@ func (s *server) onlyAllowed(next http.Handler) http.Handler {
 		switch {
 		case client.IsLoopback():
 			if len(s.cfg.AllowedUsers) > 0 && !s.cfg.AllowedUsers[strings.ToLower(tailscaleUser(r))] {
-				http.Error(w, "这个 Tailscale 账号没有权限", http.StatusForbidden)
+				http.Error(w, "Tailscale 账号无权限", http.StatusForbidden)
 				return
 			}
 		case !s.inAllowedNetwork(client):
-			http.Error(w, "你的 IP "+client.String()+" 不在允许的网段里，请在 ALLOWED_NETWORKS 里加上", http.StatusForbidden)
+			http.Error(w, "IP "+client.String()+" 不在允许的网段（ALLOWED_NETWORKS）", http.StatusForbidden)
 			return
 		case !isLocalName(r.Host):
-			http.Error(w, "请用 IP 或主机名打开", http.StatusForbidden)
+			http.Error(w, "请使用 IP 或主机名访问", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -282,7 +282,7 @@ func (s *server) handleWiFiConnect(w http.ResponseWriter, r *http.Request) {
 	// 只记名称，密码不能写进日志
 	log.Printf("%s 请求连接 WiFi %q", who(r), body.SSID)
 	if s.cfg.DryRun {
-		writeError(w, http.StatusConflict, "测试模式：没有切换 WiFi")
+		writeError(w, http.StatusConflict, "测试模式：未切换 WiFi")
 		return
 	}
 	finish(w, s.wifi.Connect(body.WiFiRequest))
@@ -301,7 +301,7 @@ func (s *server) handlePower(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := powerMethods[body.Action]; !ok {
-		writeError(w, http.StatusBadRequest, "只支持 poweroff 和 reboot")
+		writeError(w, http.StatusBadRequest, "仅支持 poweroff 和 reboot")
 		return
 	}
 	if !s.passwordOK(w, r, body.PanelPassword) {
@@ -342,7 +342,7 @@ func (s *server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	log.Printf("%s 请求更新面板", who(r))
 	switch {
 	case s.cfg.DryRun:
-		writeError(w, http.StatusConflict, "测试模式：没有更新")
+		writeError(w, http.StatusConflict, "测试模式：未更新")
 	case s.wifi.State().Switching != nil:
 		finish(w, errBusy) // 换掉程序后，就没有人负责恢复原来的 WiFi 了
 	default:
@@ -388,11 +388,11 @@ func who(r *http.Request) string {
 // readJSON 只接受 JSON，这样别的网页就不能用普通表单提交。
 func readJSON(w http.ResponseWriter, r *http.Request, into any) bool {
 	if kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); kind != "application/json" {
-		writeError(w, http.StatusUnsupportedMediaType, "只接受 JSON")
+		writeError(w, http.StatusUnsupportedMediaType, "仅接受 JSON")
 		return false
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(into); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式不对")
+		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return false
 	}
 	return true

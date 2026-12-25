@@ -64,7 +64,7 @@ func newUpdater(dockerSocket, busSocket string) *Updater {
 		compose: func(ctx context.Context, last bool, args []string) error {
 			conn, err := dbus.Connect("unix:path="+busSocket, dbus.WithContext(ctx))
 			if err != nil {
-				return fmt.Errorf("连不上宿主机的 D-Bus：%w", err)
+				return fmt.Errorf("无法连接 D-Bus：%w", err)
 			}
 			defer conn.Close()
 			const docker = "/usr/bin/docker"
@@ -151,19 +151,19 @@ func (u *Updater) Start() error {
 func (u *Updater) install(ctx context.Context, base []string, service string) error {
 	args := func(more ...string) []string { return append(append([]string{}, base...), more...) }
 	if err := u.compose(ctx, false, args("pull", service)); err != nil {
-		return fmt.Errorf("新镜像没有下载成功：%w", err)
+		return fmt.Errorf("镜像下载失败：%w", err)
 	}
 	log.Print("新镜像已下载，正在换上")
 	if err := u.compose(ctx, true, args("up", "--detach", service)); err != nil {
-		return fmt.Errorf("新镜像已下载，但没有换上：%w", err)
+		return fmt.Errorf("镜像启动失败：%w", err)
 	}
-	return errors.New("下载到的镜像和现在的一样")
+	return errors.New("没有新镜像")
 }
 
 var (
-	errUpdating   = errors.New("正在更新，请稍等")
-	errNotCompose = errors.New("面板不是用 docker compose 启动的，不能在网页上更新")
-	errOtherImage = errors.New("现在用的不是 " + registryHost + " 上的镜像，不能检查更新")
+	errUpdating   = errors.New("更新进行中")
+	errNotCompose = errors.New("仅支持 docker compose 部署")
+	errOtherImage = errors.New("非 " + registryHost + " 镜像，无法检查更新")
 )
 
 // panelContainer 是运行这个程序的容器。
@@ -191,7 +191,7 @@ func (u *Updater) self() (panelContainer, error) {
 	}}
 	resp, err := client.Get("http://docker/containers/" + string(id[1]) + "/json")
 	if err != nil {
-		return c, errors.New("连不上主机的 Docker")
+		return c, errors.New("无法连接 Docker")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -249,7 +249,7 @@ func (u *Updater) latest(ctx context.Context) (string, error) {
 	}
 	latest := index.Annotations["org.opencontainers.image.version"]
 	if _, ok := versionNumbers(latest); !ok {
-		return "", errors.New("最新的镜像没有版本号")
+		return "", errors.New("镜像缺少版本号")
 	}
 	return latest, nil
 }
@@ -266,7 +266,7 @@ func (u *Updater) fetch(ctx context.Context, path, token string, into any) error
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		log.Printf("连接 %s：%v", registryHost, err)
-		return errors.New("连不上 " + registryHost)
+		return errors.New("无法连接 " + registryHost)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

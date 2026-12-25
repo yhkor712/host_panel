@@ -64,7 +64,7 @@ func (b nmBackend) start(req WiFiRequest, security string, useSaved bool) (wifiA
 		if err := n.call(nmPath, ".CheckpointCreate", []any{
 			[]dbus.ObjectPath{device}, uint32(rollbackAfter.Seconds()), uint32(checkpointDeleteNew),
 		}, &a.checkpoint); err != nil {
-			return fmt.Errorf("不能建立自动恢复点，所以没有切换：%w", err)
+			return fmt.Errorf("无法创建恢复点，未切换：%w", err)
 		}
 		return nil
 	})
@@ -120,7 +120,7 @@ func withNM(socket string, timeout time.Duration, do func(nm) error) error {
 	defer cancel()
 	conn, err := dbus.Connect("unix:path="+socket, dbus.WithContext(ctx))
 	if err != nil {
-		return fmt.Errorf("连不上宿主机的 D-Bus：%w", err)
+		return fmt.Errorf("无法连接 D-Bus：%w", err)
 	}
 	defer conn.Close()
 	return do(nm{conn, ctx})
@@ -274,7 +274,7 @@ func (n nm) waitActive(device, active dbus.ObjectPath) error {
 			return n.failure(device)
 		}
 	}
-	return errors.New("等太久没有连上")
+	return errors.New("连接超时")
 }
 
 func (n nm) failure(device dbus.ObjectPath) error {
@@ -283,12 +283,12 @@ func (n nm) failure(device dbus.ObjectPath) error {
 	if len(reason) == 2 {
 		switch reason[1] {
 		case uint32(7), uint32(8), uint32(9), uint32(10):
-			return errors.New("密码可能不对")
+			return errors.New("密码可能有误")
 		case uint32(5), uint32(6), uint32(15), uint32(16), uint32(17):
-			return errors.New("没有拿到 IP 地址")
+			return errors.New("无法获取 IP 地址")
 		case uint32(53):
-			return errors.New("找不到这个 WiFi")
+			return errors.New("未找到该网络")
 		}
 	}
-	return errors.New("密码可能不对，或者信号太弱")
+	return errors.New("密码可能有误或信号过弱")
 }

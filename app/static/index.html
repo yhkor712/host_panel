@@ -30,7 +30,7 @@
 
   <main class="container">
     <section class="host home-only">
-      <h2 id="hostName">正在连接…</h2>
+      <h2 id="hostName">连接中…</h2>
       <p class="host-state"><span id="statusDot" class="status unknown"></span><span id="statusText"></span></p>
       <div class="power">
         <button id="rebootBtn" type="button" disabled>
@@ -45,15 +45,15 @@
     </section>
 
     <p id="notice" class="notice hidden" role="status"></p>
-    <p id="rebootHint" class="notice home-only hidden">系统更新后需要重启才能生效</p>
-    <p id="voltageHint" class="notice home-only hidden">供电电压过低，可能自动降速或不稳定。建议换电源或电源线</p>
+    <p id="rebootHint" class="notice home-only hidden">需要重启以完成系统更新</p>
+    <p id="voltageHint" class="notice home-only hidden">供电电压过低</p>
     <p id="powerError" class="notice error home-only hidden"></p>
 
     <div class="columns home-only">
       <section class="panel" aria-labelledby="stateTitle">
         <div class="panel-head">
           <h3 id="stateTitle">运行状态</h3>
-          <div class="segmented" role="group" aria-label="曲线的时间范围">
+          <div class="segmented" role="group" aria-label="时间范围">
             <button type="button" data-range="1h" aria-pressed="true">1 小时</button>
             <button type="button" data-range="24h" aria-pressed="false">24 小时</button>
           </div>
@@ -68,7 +68,7 @@
             <h3 id="networkTitle">网络</h3>
             <button id="wifiBtn" type="button" class="hidden">
               <svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.86a10 10 0 0 1 14 0"/><path d="M8.5 16.43a5 5 0 0 1 7 0"/></svg>
-              设置 WiFi
+              WiFi 设置
             </button>
           </div>
           <dl id="network" class="rows"></dl>
@@ -95,7 +95,7 @@
           <section class="panel" aria-labelledby="colorsTitle">
             <div class="panel-head">
               <h3 id="colorsTitle">配色</h3>
-              <div class="segmented" role="group" aria-label="要设置的主题">
+              <div class="segmented" role="group" aria-label="主题">
                 <button type="button" data-theme-choice="dark">深色</button>
                 <button type="button" data-theme-choice="light">浅色</button>
               </div>
@@ -123,16 +123,16 @@
           </section>
 
           <section class="panel" aria-labelledby="linksTitle">
-            <div class="panel-head"><h3 id="linksTitle">链接</h3></div>
+            <div class="panel-head"><h3 id="linksTitle">服务端口</h3></div>
             <div class="port-fields">
-              <label>Dockge（Docker）端口
+              <label>Dockge
                 <input id="dockge_port" type="number" inputmode="numeric" min="1" max="65535" autocomplete="off">
               </label>
-              <label>Cockpit 端口
+              <label>Cockpit
                 <input id="cockpit_port" type="number" inputmode="numeric" min="1" max="65535" autocomplete="off">
               </label>
             </div>
-            <p class="panel-note">链接显示在页面上方。留空就不显示。</p>
+            <p class="panel-note">留空则隐藏链接</p>
           </section>
         </div>
         <p id="settingsError" class="form-error hidden" role="alert"></p>
@@ -159,17 +159,17 @@
 
   <dialog id="wifiDialog" aria-labelledby="wifiTitle">
     <div class="dialog-body">
-      <h2 id="wifiTitle">设置 WiFi</h2>
+      <h2 id="wifiTitle">WiFi 设置</h2>
       <p id="wifiHelp" class="dialog-text"></p>
       <div id="wifiList" class="wifi-list" aria-live="polite"></div>
       <form id="wifiForm" class="wifi-form hidden">
-        <label id="wifiNameField">WiFi 名称
+        <label id="wifiNameField">网络名称
           <input id="wifiName" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false">
         </label>
         <label id="wifiPasswordField"><span id="wifiPasswordLabel">WiFi 密码</span>
           <input id="wifiPassword" type="password" maxlength="63" autocomplete="off" autocapitalize="off" spellcheck="false">
         </label>
-        <label id="wifiShowField" class="check"><input id="wifiShow" type="checkbox"> 显示 WiFi 密码</label>
+        <label id="wifiShowField" class="check"><input id="wifiShow" type="checkbox"> 显示密码</label>
         <label>面板密码
           <input id="wifiPanelPassword" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false">
         </label>

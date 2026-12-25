@@ -160,9 +160,9 @@ function renderSystem() {
     ["机型", hw.model],
     ["系统", status.os],
     ["内核", hw.kernel],
-    ["已开机", status.uptime_seconds == null ? "" : uptimeText(status.uptime_seconds)],
-    ["供电", status.low_voltage == null ? "" : status.low_voltage ? "电压过低" : "正常"],
-    ["面板版本", [status.version, updateText()].filter(Boolean).join("，"), [update?.error]],
+    ["运行时间", status.uptime_seconds == null ? "" : uptimeText(status.uptime_seconds)],
+    ["供电", status.low_voltage == null ? "" : status.low_voltage ? "欠压" : "正常"],
+    ["面板版本", isLatest() ? `${status.version}（最新）` : status.version, [update?.error]],
   ]);
 }
 
@@ -172,7 +172,7 @@ function render() {
 
   if (online || offline) {
     $("statusDot").className = `status ${online ? "online" : "offline"}`;
-    $("statusText").textContent = online ? "在线" : "连不上";
+    $("statusText").textContent = online ? "在线" : "离线";
   }
 
   if (status) {
@@ -180,7 +180,7 @@ function render() {
     document.title = `${status.host} · 主机面板`;
     renderSystem();
   } else if (offline) {
-    $("hostName").textContent = "连不上主机";
+    $("hostName").textContent = "无法连接";
   }
   $("rebootHint").classList.toggle("hidden", !(status?.reboot_required && !sent));
   $("voltageHint").classList.toggle("hidden", !status?.low_voltage);
@@ -199,9 +199,9 @@ function showNotice(text, kind = "info", done = false) {
 }
 
 function renderInfo() {
-  const errors = Object.entries(info.power_errors).map(([a, e]) => `不能${ACTIONS[a].name}：${e}`);
+  const errors = Object.entries(info.power_errors).map(([a, e]) => `${ACTIONS[a].name}不可用：${e}`);
   if (!info.password_set) {
-    errors.unshift("还没有设置面板密码，所以不能关机、重启、换 WiFi 和更新。请设置 PANEL_PASSWORD，再重新启动面板");
+    errors.unshift("未设置 PANEL_PASSWORD，操作已禁用");
   }
   $("wifiBtn").disabled = !info.password_set;
   $("powerError").textContent = errors.join("；");
@@ -220,7 +220,7 @@ function renderInfo() {
   localStorage.setItem("colors", JSON.stringify(info.settings.colors));
   if (!settingsOpen()) showColors(info.settings.colors);
   else if (!settingsChanged) fillSettings();
-  if (info.dry_run && !$("notice").textContent) showNotice("测试模式：不会真的关机或重启");
+  if (info.dry_run && !$("notice").textContent) showNotice("测试模式");
 }
 
 /* ---------- 取数据 ---------- */
@@ -228,7 +228,7 @@ function renderInfo() {
 async function getJSON(url, options = {}) {
   const res = await fetch(url, { signal: AbortSignal.timeout(8000), ...options });
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(data?.error || `服务器返回 ${res.status}`);
+  if (!res.ok) throw new Error(data?.error || `请求失败（${res.status}）`);
   return data;
 }
 
@@ -273,19 +273,15 @@ function followUp() {
   const name = ACTIONS[sent.action].name;
   if (failures > 0) {
     sent.wentOffline = true;
-    showNotice(
-      sent.action === "reboot"
-        ? "正在重启，恢复后这里会自动更新"
-        : "主机已离线。等它完全停下来，再拔掉电源",
-    );
+    showNotice(sent.action === "reboot" ? "正在重启…" : "主机已离线，完全停止后再断电");
     return;
   }
   const rebooted = status.uptime_seconds != null && sent.uptime != null && status.uptime_seconds < sent.uptime;
   if (rebooted) {
-    showNotice(sent.action === "reboot" ? "重启完成" : "主机已重新开机", "info", true);
+    showNotice(sent.action === "reboot" ? "重启完成" : "主机已启动", "info", true);
     sent = null;
   } else if (Date.now() - sent.at > POWER_TIMEOUT_MS) {
-    showNotice(`${name}命令已发出，但主机还在运行，可能没有成功`, "error");
+    showNotice(`${name}未生效，主机仍在运行`, "error");
     sent = null;
   }
 }
@@ -306,8 +302,9 @@ function stopPolling() {
 function askPower(action) {
   const { name, verb } = ACTIONS[action];
   const lines = [];
-  if (info.stop_note) lines.push(`会停止：${info.stop_note}。`);
-  lines.push(action === "poweroff" ? "关机后要到机器旁边才能重新开机。" : "重启期间这些服务和本页面会暂时打不开。");
+  if (info.stop_note) lines.push(`受影响的服务：${info.stop_note}`);
+  if (action === "poweroff") lines.push("关机后无法远程开机");
+  else if (!info.stop_note) lines.push("重启期间服务中断");
 
   askPassword({
     title: `${verb} ${status.host}？`,
@@ -359,7 +356,7 @@ async function submitPassword(event) {
       body: JSON.stringify({ panel_password: password }),
     });
   } catch (err) {
-    problem = err instanceof TypeError || err.name === "TimeoutError" ? "连不上主机，请稍后再试" : err.message;
+    problem = err instanceof TypeError || err.name === "TimeoutError" ? "无法连接主机" : err.message;
   }
   if (asking !== current) return; // 等待时已经取消
   $("confirmBtn").disabled = false;
@@ -378,7 +375,7 @@ function startCountdown(action, password) {
   $("powerPassword").value = "";
   $("powerPasswordField").classList.add("hidden");
   $("dialogTitle").textContent = `即将${ACTIONS[action].verb} ${status.host}`;
-  $("dialogText").textContent = "倒数结束前都可以取消，切到其他应用也会取消。";
+  $("dialogText").textContent = "离开页面将自动取消";
   $("confirmBtn").classList.add("hidden");
   $("countdown").classList.remove("hidden");
   $("countdown").textContent = COUNTDOWN_S;
@@ -391,7 +388,7 @@ function tick() {
   const left = countdown.deadline - Date.now();
   // 手机锁屏或电脑睡眠后计时器会停住，醒来时不能补执行
   if (left < -2000) {
-    cancelPower("倒数被中断，已取消");
+    cancelPower("倒计时中断，已取消");
     return;
   }
   $("countdown").textContent = Math.max(Math.ceil(left / 1000), 0);
@@ -434,7 +431,7 @@ async function sendPower(action, password) {
     });
     if (info.dry_run) {
       sent = null;
-      showNotice(`测试模式：已收到${name}命令，没有执行`);
+      showNotice(`测试模式：${name}未执行`);
       render();
     }
   } catch (err) {
@@ -459,7 +456,7 @@ $("dialog").addEventListener("cancel", (event) => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    if (countdown) cancelPower("页面切到了后台，已取消");
+    if (countdown) cancelPower("已离开页面，操作已取消");
     stopPolling();
   } else {
     startPolling();
@@ -473,7 +470,7 @@ applyTheme(
     (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"),
 );
 const updatedTo = sessionStorage.getItem("updated");
-if (updatedTo) showNotice(`面板已更新到 ${updatedTo}`, "info", true);
+if (updatedTo) showNotice(`已更新到 ${updatedTo}`, "info", true);
 sessionStorage.removeItem("updated");
 // 等其他文件也加载好再开始
 document.addEventListener("DOMContentLoaded", startPolling);
