@@ -14,8 +14,11 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -68,7 +71,7 @@ func main() {
 	s := &server{
 		cfg:      cfg,
 		monitor:  newMonitor(cfg.HostDir),
-		history:  &History{},
+		history:  openHistory(filepath.Join(cfg.DataDir, "history.db")),
 		wifi:     &WiFi{busSocket: busSocket, wpaDir: filepath.Join(cfg.HostDir, "run/wpa_supplicant")},
 		settings: openSettings(filepath.Join(cfg.DataDir, "settings.json")),
 		sudo:     newSudoPassword(busSocket),
@@ -109,7 +112,20 @@ func main() {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	log.Fatal(srv.ListenAndServe())
+	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancel()
+	go func() {
+		<-stop.Done()
+		// Docker 只等 10 秒，所以不等还没结束的请求太久
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}()
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+	s.history.close()
+	log.Print("stopped")
 }
 
 func (s *server) routes() http.Handler {
@@ -266,15 +282,37 @@ func (s *server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	}{status, version, started.UnixNano()})
 }
 
+var historyRanges = map[string]time.Duration{
+	"10m": 10 * time.Minute, "1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour, "7d": keepFor,
+}
+
+// handleHistory 用 range 取最近一段，或用 from 和 to（Unix 秒）取某一段。
 func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Query().Get("range") {
-	case "1h":
-		writeJSON(w, http.StatusOK, s.history.view(time.Now(), time.Hour, time.Minute))
-	case "24h":
-		writeJSON(w, http.StatusOK, s.history.view(time.Now(), 24*time.Hour, 5*time.Minute))
-	default:
-		writeError(w, http.StatusBadRequest, Text{"range must be 1h or 24h", "range 仅支持 1h 和 24h"})
+	query, now := r.URL.Query(), time.Now().Unix()
+	from, to := int64(0), now
+	if name := query.Get("range"); name != "" {
+		span, ok := historyRanges[name]
+		if !ok {
+			writeError(w, http.StatusBadRequest, Text{"range must be 10m, 1h, 6h, 24h or 7d", "range 仅支持 10m、1h、6h、24h 和 7d"})
+			return
+		}
+		from = now - int64(span.Seconds())
+	} else {
+		var err1, err2 error
+		from, err1 = strconv.ParseInt(query.Get("from"), 10, 64)
+		to, err2 = strconv.ParseInt(query.Get("to"), 10, 64)
+		if err1 != nil || err2 != nil || from < 0 || to <= from || to > now+60 || to-from > int64(keepFor.Seconds()) {
+			writeError(w, http.StatusBadRequest, Text{"from and to must be past Unix seconds, at most 7 days apart", "from 和 to 应为过去的 Unix 秒，最多相差 7 天"})
+			return
+		}
 	}
+	view, err := s.history.view(now, from, to)
+	if err != nil {
+		log.Printf("read trends: %v", err)
+		writeError(w, http.StatusInternalServerError, Text{"Can't read trends", "无法读取走势"})
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *server) handleNetwork(w http.ResponseWriter, _ *http.Request) {

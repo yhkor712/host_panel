@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	rateReuse = time.Second            // 这么短时间内重复读取，直接用上次的结果
+	rateReuse = 2 * sampleEvery        // 后台一直在采集，页面直接用最近一次的结果
 	rateStale = 30 * time.Second       // 上次采样太旧就重新采两次
 	rateGap   = 300 * time.Millisecond // 重新采样时两次之间的间隔
 )
@@ -73,7 +73,7 @@ type rates struct {
 	network *Network
 }
 
-// Monitor 读取主机数据。实时数据只在有人请求时读取。
+// Monitor 读取主机数据。CPU 和网速由后台定时采集，其他的在有人请求时读取。
 type Monitor struct {
 	procDir, sysDir, hostDir string
 	system                   string // 主机报告的系统名称，空的就读 os-release
@@ -194,16 +194,26 @@ func (m *Monitor) firstNumber(file string) (float64, error) {
 	return strconv.ParseFloat(fields[0], 64)
 }
 
-// rates 用两次采样之间的差值算 CPU 使用率和网速。
+// rates 返回最近一次的 CPU 使用率和网速。
 func (m *Monitor) rates() (rates, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	age := time.Since(m.last.at)
-	if !m.last.at.IsZero() && age < rateReuse {
+	if !m.last.at.IsZero() && time.Since(m.last.at) < rateReuse {
 		return m.lastRates, nil
 	}
-	if m.last.at.IsZero() || age > rateStale {
+	return m.resample()
+}
+
+// refresh 马上重新采样，由后台定时执行。
+func (m *Monitor) refresh() (rates, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.resample()
+}
+
+// resample 用两次采样之间的差值算 CPU 使用率和网速。
+func (m *Monitor) resample() (rates, error) {
+	if m.last.at.IsZero() || time.Since(m.last.at) > rateStale {
 		first, err := m.sample()
 		if err != nil {
 			return rates{}, err

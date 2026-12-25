@@ -285,11 +285,12 @@ main { padding-block: 16px; }
   gap: 16px;
 }
 
-@media (min-width: 1000px) {
+/* 再窄的话，走势会只剩一小段 */
+@media (min-width: 1140px) {
   .columns { grid-template-columns: minmax(0, 1fr) 380px; }
 }
 
-@media (min-width: 640px) and (max-width: 999px) {
+@media (min-width: 640px) and (max-width: 1139px) {
   .side { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
@@ -319,6 +320,13 @@ main { padding-block: 16px; }
   padding-top: 8px;
   color: var(--text-2);
 }
+
+.trend-tools {
+  display: flex;
+  gap: 4px;
+}
+
+.trend-tools #zoomOutBtn { margin-left: 8px; }
 
 .segmented {
   display: flex;
@@ -431,6 +439,8 @@ main { padding-block: 16px; }
 
 .chart-grid { stroke: var(--hairline); }
 .chart-area { fill: var(--accent); opacity: 0.12; }
+.chart-peak { fill: var(--accent); opacity: 0.32; }
+.chart-select { fill: var(--accent); opacity: 0.22; }
 
 .chart-line {
   fill: none;
@@ -441,6 +451,12 @@ main { padding-block: 16px; }
 }
 
 .chart-cursor { stroke: var(--text-2); }
+
+/* 点过的位置，放大时以它为中心 */
+.chart-focus {
+  stroke: var(--text-2);
+  stroke-dasharray: 2 3;
+}
 
 .chart-dot {
   fill: var(--accent);
@@ -474,6 +490,7 @@ main { padding-block: 16px; }
   color: var(--text-2);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .axis.picking > span:not(.axis-cursor) { opacity: 0.3; }
@@ -751,6 +768,11 @@ input[type="color"]:not([type="checkbox"]) {
 
   .power button { flex: 1; }
 
+  .form-actions button { flex: 1; }
+}
+
+/* 手机和小平板：走势单独一行，占满宽度 */
+@media (max-width: 767px) {
   .gauge {
     grid-template-columns: minmax(0, 1fr) auto;
     row-gap: 6px;
@@ -777,12 +799,21 @@ input[type="color"]:not([type="checkbox"]) {
   .gauge-range:empty { display: none; }
 
   .axis { margin-inline: 0; }
-  .form-actions button { flex: 1; }
+
+  .trend-head { flex-wrap: wrap; }
+
+  .trend-tools {
+    order: 1;
+    width: 100%;
+  }
+
+  .trend-tools #zoomOutBtn { margin-left: auto; }
 }
 
 /* 很窄的手机放不下，深浅色可以在设置里切换 */
 @media (max-width: 359px) {
   #themeBtn { display: none; }
+  .segmented button { padding-inline: 8px; }
 }
 
 /* 手机和平板：按钮至少 44px 高，方便点按 */

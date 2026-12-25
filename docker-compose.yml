@@ -21,7 +21,7 @@ services:
       # Ubuntu 默认的 AppArmor 规则会挡住容器访问宿主机 D-Bus，关机需要它
       - apparmor=unconfined
     volumes:
-      # 设置页面里改的配色和端口
+      # 走势，以及设置页面里改的配色和端口
       - ./data:/data
       - /etc/hostname:/host/hostname:ro
       - /etc/os-release:/host/os-release:ro

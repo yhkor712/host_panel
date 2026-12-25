@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -486,49 +487,159 @@ func TestNetworkRates(t *testing.T) {
 }
 
 func TestHistory(t *testing.T) {
-	nan := float32(math.NaN())
-	now := time.Unix(1_800_000_000, 0)
-	h := &History{}
-	if v := h.view(now, time.Hour, time.Minute); len(v.Points) != 0 || v.Max[seriesCPU] != nil {
+	nan, now := math.NaN(), int64(1_800_000_000)
+	path := filepath.Join(t.TempDir(), "history.db")
+	h := openHistory(path)
+	view := func(span int64) HistoryView {
+		t.Helper()
+		v, err := h.view(now, now-span, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if v := view(3600); len(v.Points) != 0 || v.Max[seriesCPU] != nil {
 		t.Errorf("没有数据时 %+v", v)
 	}
 
-	// 记 30 小时，只应保留最近 24 小时
-	for i := 30 * 60; i >= 0; i-- {
-		cpu := float32(10)
-		if i == 7 {
-			cpu = 90
+	// 记 8 天，只应保留 7 天。最后一小时每 5 秒一笔，之前每分钟一笔就够测试
+	var old []point
+	for at := now - 8*86400; at < now-3600; at += 60 {
+		old = append(old, point{at: at, values: [seriesCount]float64{10, 40, nan, 1000, nan}})
+	}
+	if err := h.write(old); err != nil {
+		t.Fatal(err)
+	}
+	for at := now - 3600; at <= now; at += 5 {
+		cpu := 20.0
+		if at == now-1000 {
+			cpu = 90.4
 		}
-		h.add(point{at: now.Unix() - int64(i)*60, values: [seriesCount]float32{cpu, 40, nan, 1000, nan}})
+		h.add(point{at: at, values: [seriesCount]float64{cpu, 40, nan, 1000, nan}})
 	}
-	if len(h.points) != historySize {
-		t.Errorf("保存了 %d 个点", len(h.points))
+	if len(h.pending) != 721%12 {
+		t.Errorf("每分钟写一次，还没写的有 %d 笔", len(h.pending))
 	}
-	hour := h.view(now, time.Hour, time.Minute)
-	if len(hour.Points) != 60 || *hour.Points[59][0] != float64(now.Unix()) {
-		t.Errorf("1 小时有 %d 个点", len(hour.Points))
-	}
-	day := h.view(now, 24*time.Hour, 5*time.Minute)
-	if n := len(day.Points); n < 288 || n > 289 {
-		t.Errorf("24 小时有 %d 个点", n)
-	}
-	for i := 1; i < len(day.Points); i++ {
-		if *day.Points[i][0] <= *day.Points[i-1][0] {
-			t.Fatal("时间顺序不对")
-		}
-	}
-	if *day.Max[seriesCPU] != 90 || *day.Average[seriesMemory] != 40 {
-		t.Errorf("最高 %v 平均 %v", *day.Max[seriesCPU], *day.Average[seriesMemory])
-	}
-	if day.Points[0][1+seriesTemperature] != nil || day.Max[seriesTemperature] != nil {
-		t.Error("没有温度时应为空")
+	var first int64
+	h.db.QueryRow("SELECT min(at) FROM samples").Scan(&first)
+	if age := now - first; age > 7*86400 || age < 7*86400-120 {
+		t.Errorf("最早的一笔是 %d 秒前", age)
 	}
 
-	if w := request(t, Config{}, &fakePower{}, "GET", "/api/history?range=9d", "", nil); w.Code != 400 {
-		t.Errorf("不支持的范围返回 %d", w.Code)
+	for _, c := range []struct{ span, step, points int64 }{{600, 5, 120}, {3600, 15, 240}, {6 * 3600, 120, 180}, {86400, 300, 288}, {7 * 86400, 1800, 336}} {
+		v := view(c.span)
+		if n := int64(len(v.Points)); v.Step != c.step || n < c.points || n > c.points+1 || len(v.Peaks) != len(v.Points) {
+			t.Errorf("%d 秒的图：间隔 %d，%d 个点", c.span, v.Step, n)
+		}
+		if last := v.Points[len(v.Points)-1]; *last[0] != float64(now) {
+			t.Errorf("%d 秒的图没有最新的一笔：%v", c.span, *last[0])
+		}
+		for i := 1; i < len(v.Points); i++ {
+			if *v.Points[i][0] <= *v.Points[i-1][0] {
+				t.Fatal("时间顺序不对")
+			}
+		}
 	}
-	if w := request(t, Config{}, &fakePower{}, "GET", "/api/history?range=1h", "", nil); w.Code != 200 {
-		t.Errorf("返回 %d %s", w.Code, w.Body)
+	week := view(7 * 86400)
+	if *week.Max[seriesCPU] != 90.4 || *week.Average[seriesMemory] != 40 {
+		t.Errorf("最高 %v 平均 %v", *week.Max[seriesCPU], *week.Average[seriesMemory])
+	}
+	if week.Points[0][1+seriesTemperature] != nil || week.Max[seriesTemperature] != nil || week.Max[seriesTx] != nil {
+		t.Error("没有温度时应为空")
+	}
+	peak := 0.0
+	for i, p := range week.Peaks {
+		if *p[1] > peak {
+			peak = *p[1]
+			if *week.Points[i][1] > 25 {
+				t.Errorf("平均值 %v", *week.Points[i][1])
+			}
+		}
+	}
+	if peak != 90.4 {
+		t.Errorf("合并后看不到最高值，只有 %v", peak)
+	}
+
+	// 重新打开后还在，没写完的也在
+	h.close()
+	h = openHistory(path)
+	if got := view(7 * 86400); len(got.Points) != len(week.Points) || *got.Max[seriesCPU] != 90.4 || *got.Points[len(got.Points)-1][0] != float64(now) {
+		t.Error("重新打开后数据不一样")
+	}
+	h.close()
+
+	// 文件坏了就重新开始，坏的留着
+	if err := os.WriteFile(path, bytes.Repeat([]byte("broken "), 2000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h = openHistory(path)
+	h.add(point{at: now})
+	if v := view(3600); len(v.Points) != 1 {
+		t.Errorf("文件坏了之后有 %d 个点", len(v.Points))
+	}
+	if _, err := os.Stat(path + ".damaged"); err != nil {
+		t.Error(err)
+	}
+	h.close()
+
+	// 不能写的时候只放在内存里
+	h = openHistory(filepath.Join(t.TempDir(), "missing", "history.db"))
+	for i := range int64(30) {
+		h.add(point{at: now - i})
+	}
+	if v := view(3600); len(v.Points) == 0 || h.failing {
+		t.Error("不能写硬盘时应改用内存")
+	}
+	// 写入失败时先留着，但不能一直变多
+	h.db.Close()
+	for i := range int64(maxPending + 100) {
+		h.add(point{at: now + i})
+	}
+	if n := len(h.pending); !h.failing || n < maxPending || n > maxPending+12 {
+		t.Errorf("写入失败时留了 %d 笔", n)
+	}
+}
+
+func TestHistoryRequests(t *testing.T) {
+	now := time.Now().Unix()
+	h := openHistory(filepath.Join(t.TempDir(), "history.db"))
+	defer h.close()
+	h.add(point{at: now - 7200, values: [seriesCount]float64{50}})
+	h.add(point{at: now - 1, values: [seriesCount]float64{10}})
+	s := &server{history: h}
+	for _, c := range []struct {
+		query        string
+		code, points int
+	}{
+		{"range=1h", 200, 1}, {"range=24h", 200, 2}, {"range=7d", 200, 2}, {"range=9d", 400, 0}, {"", 400, 0},
+		{fmt.Sprintf("from=%d&to=%d", now-7300, now-7100), 200, 1},
+		{fmt.Sprintf("from=%d&to=%d", now-100, now-200), 400, 0},
+		{fmt.Sprintf("from=%d&to=%d", now-8*86400, now), 400, 0},
+		{"from=9223372036854775000&to=9223372036854775807", 400, 0},
+		{"from=-5&to=100", 400, 0}, {"from=a&to=b", 400, 0},
+	} {
+		w := httptest.NewRecorder()
+		s.handleHistory(w, httptest.NewRequest("GET", "/api/history?"+c.query, nil))
+		var v HistoryView
+		json.Unmarshal(w.Body.Bytes(), &v)
+		if w.Code != c.code || len(v.Points) != c.points {
+			t.Errorf("%s：返回 %d，%d 个点", c.query, w.Code, len(v.Points))
+		}
+	}
+}
+
+// 后台一直在采集，打开页面不能让采集的间隔变短。
+func TestRatesAreShared(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "stat"), []byte("cpu  1 1 1 1 1 1 1 1 0 0\n"), 0o644)
+	m := &Monitor{procDir: dir, sysDir: dir, hostDir: dir}
+	m.measure()
+	sampled := m.last.at
+	if _, err := m.rates(); err != nil || m.last.at != sampled {
+		t.Errorf("页面重新采样了：%v", err)
+	}
+	if m.measure(); m.last.at == sampled {
+		t.Error("后台没有重新采样")
 	}
 }
 

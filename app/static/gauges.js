@@ -1,5 +1,6 @@
 // 运行状态：每项数据一行，左边是现在的数值，右边是同一项的走势。
 // 指到曲线上某个时间，所有行一起变成那个时间的数值。
+// 放大：先点一下位置再按 +，用鼠标也可以直接拖选一段。
 
 const CHART_HEIGHT = 48;
 const LEVEL_TEXT = { warning: () => t("High"), critical: () => t("Critical") };
@@ -50,11 +51,20 @@ const GAUGES = [
   },
 ];
 
-let chartRange = "1h";
+// 放大和缩小时依次经过的范围，单位为秒
+const RANGES = { "10m": 600, "1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800 };
+const LONGEST = RANGES["7d"];
+const SHORTEST_PICK = 60; // 拖选太短时至少看一分钟
+
+let shown = { range: "1h" }; // 最近一段用 range，过去的某一段用 from 和 to
 let chartData = null;
 let chartLoadedAt = 0;
 let chartSeq = 0;
-let cursor = null; // 选中的是第几个点
+let axisFrom = 0; // 图上最左和最右的时间
+let axisTo = 0;
+let cursor = null; // 指到的是第几个点
+let focusAt = null; // 点过的时间
+let drag = null; // 正在用鼠标拖选
 
 const gaugeRows = GAUGES.map((gauge) => {
   const row = document.createElement("div");
@@ -118,8 +128,26 @@ function renderGauges() {
 
 /* ---------- 走势 ---------- */
 
-const clock = (seconds) =>
-  new Date(seconds * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+const clock = (seconds, precise = false) =>
+  new Date(seconds * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: precise ? "2-digit" : undefined });
+const day = (seconds) =>
+  new Date(seconds * 1000).toLocaleDateString(lang === "zh" ? "zh-CN" : "en-GB", { day: "numeric", month: "short" });
+const dayAndClock = (seconds) => `${day(seconds)} ${clock(seconds)}`;
+
+// 超过一天的图要写日期，放大到很细时要写秒
+function pointTime(seconds) {
+  if (axisTo - axisFrom > RANGES["24h"]) return dayAndClock(seconds);
+  return clock(seconds, chartData.step < 60);
+}
+
+// 图太窄时少写一点，文字才不会挤在一起
+function axisLabels() {
+  const width = chartRows[0].chart.clientWidth;
+  const times = width < 220 ? [axisFrom, axisTo] : [axisFrom, (axisFrom + axisTo) / 2, axisTo];
+  if (axisTo - axisFrom > RANGES["24h"]) return times.map(width < 300 ? day : dayAndClock);
+  if (shown.range) return times.map((at) => clock(at));
+  return times.map((at, i) => (i === 0 || day(at) !== day(times[i - 1]) ? dayAndClock(at) : clock(at)));
+}
 
 function svg(tag, attrs) {
   const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -132,17 +160,24 @@ const chartReady = () => chartData !== null && chartData.points.length >= 2;
 function drawCharts() {
   if (!chartData) return;
   if (!chartReady()) {
-    $("axis").textContent = t("Collecting data");
+    cursor = null;
+    for (const { chart, range } of chartRows) {
+      chart.replaceChildren();
+      range.replaceChildren();
+    }
+    $("axis").textContent = shown.range ? t("Collecting data") : t("No data");
+    renderGauges();
     return;
   }
   // 刚开始记录时不显示一大片空白，但至少显示 10 分钟
-  const { now, range, points } = chartData;
-  const from = Math.max(now - range, Math.min(points[0][0], now - 600));
-  chartRows.forEach((r, i) => drawChart(r, i, from, now));
+  const { from, to, points } = chartData;
+  axisFrom = shown.range ? Math.max(from, Math.min(points[0][0], to - 600)) : from;
+  axisTo = to;
+  chartRows.forEach((r, i) => drawChart(r, i, axisFrom, axisTo));
   $("axis").replaceChildren(
-    ...[from, (from + now) / 2, now].map((t) => {
+    ...axisLabels().map((text) => {
       const span = document.createElement("span");
-      span.textContent = clock(t);
+      span.textContent = text;
       return span;
     }),
   );
@@ -155,8 +190,8 @@ function drawCharts() {
 function drawChart(r, index, from, to) {
   const { gauge, chart, range } = r;
   const width = chart.clientWidth;
-  const { points, step, average, max } = chartData;
-  const known = points.map((p) => p[index + 1]).filter((v) => v != null);
+  const { points, peaks, step, average, max } = chartData;
+  const known = [...points, ...peaks].map((p) => p[index + 1]).filter((v) => v != null);
   const low = Math.min(gauge.min, ...known);
   const high = Math.max(gauge.max, ...known);
   const x = (t) => ((t - from) / (to - from)) * width;
@@ -185,25 +220,30 @@ function drawChart(r, index, from, to) {
   // 中间有缺数据的地方就断开，不连成假的直线
   const runs = [];
   let previous = null;
-  for (const p of points) {
+  points.forEach((p, i) => {
     const v = p[index + 1];
     if (v == null) {
       previous = null;
-      continue;
+      return;
     }
     if (previous === null || p[0] - previous > step * 2.5) runs.push([]);
-    runs[runs.length - 1].push([x(p[0]), y(v)]);
+    runs[runs.length - 1].push([x(p[0]), y(v), y(peaks[i][index + 1])]);
     previous = p[0];
-  }
+  });
   for (const run of runs) {
-    const line = run.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join("L");
+    const path = (list, which) => list.map((p) => `${p[0].toFixed(1)},${p[which].toFixed(1)}`).join("L");
+    const line = path(run, 1);
     const [start, end] = [run[0][0].toFixed(1), run[run.length - 1][0].toFixed(1)];
+    // 平均线上方的浅色是这段时间里的最高值，这样短暂的高峰不会被平均掉
     root.append(
       svg("path", { class: "chart-area", d: `M${start},${CHART_HEIGHT}L${line}L${end},${CHART_HEIGHT}Z` }),
+      svg("path", { class: "chart-peak", d: `M${path(run, 2)}L${path([...run].reverse(), 1)}Z` }),
       svg("path", { class: "chart-line", d: `M${line}` }),
     );
   }
   root.append(
+    svg("rect", { class: "chart-select hidden", y: 0, height: CHART_HEIGHT }),
+    svg("line", { class: "chart-focus hidden", y1: 0, y2: CHART_HEIGHT }),
     svg("line", { class: "chart-cursor hidden", y1: 0, y2: CHART_HEIGHT }),
     svg("circle", { class: "chart-dot hidden", r: 4 }),
   );
@@ -213,19 +253,30 @@ function drawChart(r, index, from, to) {
 
 function renderCursor() {
   const point = cursor === null ? null : chartData.points[cursor];
+  const picked = drag?.moved ? pickedTimes() : null;
+  const focused = focusAt !== null && focusAt >= axisFrom && focusAt <= axisTo;
   chartRows.forEach(({ chart, scale }, i) => {
-    const line = chart.querySelector(".chart-cursor");
-    const dot = chart.querySelector(".chart-dot");
-    if (!line) return;
+    const part = (name) => chart.querySelector(`.chart-${name}`);
+    if (!part("cursor")) return;
     const v = point && point[i + 1];
-    line.classList.toggle("hidden", !point);
-    dot.classList.toggle("hidden", v == null);
+    part("cursor").classList.toggle("hidden", !point);
+    part("dot").classList.toggle("hidden", v == null);
+    part("focus").classList.toggle("hidden", !focused);
+    part("select").classList.toggle("hidden", !picked);
+    if (focused) {
+      part("focus").setAttribute("x1", scale.x(focusAt));
+      part("focus").setAttribute("x2", scale.x(focusAt));
+    }
+    if (picked) {
+      part("select").setAttribute("x", scale.x(picked[0]));
+      part("select").setAttribute("width", scale.x(picked[1]) - scale.x(picked[0]));
+    }
     if (!point) return;
-    line.setAttribute("x1", scale.x(point[0]));
-    line.setAttribute("x2", scale.x(point[0]));
+    part("cursor").setAttribute("x1", scale.x(point[0]));
+    part("cursor").setAttribute("x2", scale.x(point[0]));
     if (v != null) {
-      dot.setAttribute("cx", scale.x(point[0]));
-      dot.setAttribute("cy", scale.y(v));
+      part("dot").setAttribute("cx", scale.x(point[0]));
+      part("dot").setAttribute("cy", scale.y(v));
     }
   });
 
@@ -235,10 +286,11 @@ function renderCursor() {
   if (label) {
     label.classList.toggle("hidden", !point);
     if (point) {
-      label.textContent = clock(point[0]);
+      label.textContent = picked ? picked.map(pointTime).join(" – ") : pointTime(point[0]);
       const half = label.offsetWidth / 2;
       const width = $("axis").clientWidth;
-      label.style.left = `${Math.min(Math.max(chartRows[0].scale.x(point[0]), half), width - half)}px`;
+      const at = picked ? (picked[0] + picked[1]) / 2 : point[0];
+      label.style.left = `${Math.min(Math.max(chartRows[0].scale.x(at), half), width - half)}px`;
     }
   }
   renderGauges();
@@ -249,53 +301,155 @@ function moveCursor(index) {
   renderCursor();
 }
 
+// nearest 是最接近某个时间的点
+function nearest(at) {
+  const { points } = chartData;
+  let best = 0;
+  points.forEach((p, i) => {
+    if (Math.abs(p[0] - at) < Math.abs(points[best][0] - at)) best = i;
+  });
+  return best;
+}
+
+function timeAt(event) {
+  const box = chartRows[0].chart.getBoundingClientRect();
+  const part = Math.min(Math.max((event.clientX - box.left) / box.width, 0), 1);
+  return axisFrom + part * (axisTo - axisFrom);
+}
+
+const pickedTimes = () => [Math.min(drag.start, drag.end), Math.max(drag.start, drag.end)];
+
 function pickPoint(event) {
   if (!chartReady() || !event.target.closest(".gauge-chart")) return;
-  const { chart, scale } = chartRows[0];
-  const px = event.clientX - chart.getBoundingClientRect().left;
-  let best = 0;
-  chartData.points.forEach((p, i) => {
-    if (Math.abs(scale.x(p[0]) - px) < Math.abs(scale.x(chartData.points[best][0]) - px)) best = i;
-  });
-  moveCursor(best);
+  if (drag) {
+    drag.end = timeAt(event);
+    drag.moved ||= Math.abs(event.clientX - drag.x) > 5;
+  }
+  moveCursor(nearest(timeAt(event)));
 }
+
+/* ---------- 时间范围 ---------- */
+
+const hostNow = () => chartData.now + (Date.now() - chartLoadedAt) / 1000;
 
 async function loadCharts() {
   const seq = ++chartSeq;
-  chartLoadedAt = Date.now();
+  const query = shown.range ? `range=${shown.range}` : `from=${shown.from}&to=${shown.to}`;
+  const loadedAt = Date.now();
+  chartLoadedAt = loadedAt;
   try {
-    const data = await getJSON(`/api/history?range=${chartRange}`);
+    const data = await getJSON(`/api/history?${query}`);
     if (seq !== chartSeq) return;
+    const pointed = cursor === null ? null : chartData.points[cursor][0];
     chartData = data;
-    cursor = null;
+    drag = null;
+    cursor = pointed === null || !chartReady() ? null : nearest(pointed);
     drawCharts();
   } catch {
-    chartLoadedAt = 0; // 下次刷新时重试
+    if (seq === chartSeq) chartLoadedAt = 0; // 下次刷新时重试
   } finally {
     if (seq === chartSeq) $("gauges").classList.remove("loading");
+    renderTools();
   }
+}
+
+function show(next) {
+  shown = next;
+  cursor = null;
+  $("gauges").classList.add("loading");
+  renderTools();
+  loadCharts();
+}
+
+// showPart 显示过去的某一段。碰到现在的话，就改成会一直更新的
+function showPart(from, to) {
+  const now = hostNow();
+  const span = Math.min(to - from, LONGEST);
+  const end = Math.min(Math.max(to, now - LONGEST + span), now);
+  const range = Object.keys(RANGES).find((name) => Math.abs(RANGES[name] - span) < 1);
+  if (range && now - end < span / 100) show({ range });
+  else show({ from: Math.floor(end - span), to: Math.floor(end) });
+}
+
+const shownSpan = () => (shown.range ? RANGES[shown.range] : shown.to - shown.from);
+
+function zoom(closer) {
+  const spans = Object.values(RANGES);
+  const next = closer ? spans.filter((s) => s < shownSpan()).pop() : spans.find((s) => s > shownSpan());
+  if (!next || !chartData) return;
+  const focused = closer && focusAt !== null && focusAt >= axisFrom && focusAt <= axisTo;
+  if (shown.range && !focused) {
+    show({ range: Object.keys(RANGES).find((name) => RANGES[name] === next) });
+    return;
+  }
+  const center = focused ? focusAt : (shown.range ? hostNow() : (shown.from + shown.to) / 2);
+  showPart(center - next / 2, center + next / 2);
+}
+
+function move(direction) {
+  if (!chartData) return;
+  const span = shownSpan();
+  const to = (shown.range ? hostNow() : shown.to) + (direction * span) / 2;
+  showPart(to - span, to);
+}
+
+function renderTools() {
+  for (const button of document.querySelectorAll("[data-range]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.range === shown.range));
+  }
+  const span = shownSpan();
+  $("zoomInBtn").disabled = !chartData || span <= RANGES["10m"];
+  $("zoomOutBtn").disabled = !chartData || span >= LONGEST;
+  $("laterBtn").disabled = !chartData || Boolean(shown.range);
+  $("earlierBtn").disabled = !chartData || span >= LONGEST || (!shown.range && shown.from <= hostNow() - LONGEST + 60);
 }
 
 for (const button of document.querySelectorAll("[data-range]")) {
   button.addEventListener("click", () => {
-    chartRange = button.dataset.range;
-    for (const other of document.querySelectorAll("[data-range]")) {
-      other.setAttribute("aria-pressed", String(other === button));
-    }
-    $("gauges").classList.add("loading");
-    loadCharts();
+    focusAt = null;
+    show({ range: button.dataset.range });
   });
 }
+$("zoomInBtn").addEventListener("click", () => zoom(true));
+$("zoomOutBtn").addEventListener("click", () => zoom(false));
+$("earlierBtn").addEventListener("click", () => move(-1));
+$("laterBtn").addEventListener("click", () => move(1));
 
+$("gauges").addEventListener("pointerdown", (event) => {
+  const chart = event.target.closest(".gauge-chart");
+  if (!chart || !chartReady()) return;
+  // 触屏上横向滑动是看数值，所以只有鼠标可以拖选
+  if (event.pointerType === "mouse" && event.button === 0) {
+    drag = { x: event.clientX, start: timeAt(event), end: timeAt(event), moved: false };
+    chart.setPointerCapture(event.pointerId);
+  }
+  pickPoint(event);
+});
 $("gauges").addEventListener("pointermove", pickPoint);
-$("gauges").addEventListener("pointerdown", pickPoint);
-$("gauges").addEventListener("pointerleave", () => cursor !== null && moveCursor(null));
+$("gauges").addEventListener("pointerup", (event) => {
+  if (!chartReady() || !event.target.closest(".gauge-chart")) return;
+  const picked = drag?.moved ? pickedTimes() : null;
+  drag = null;
+  if (!picked) {
+    focusAt = timeAt(event);
+    renderCursor();
+    return;
+  }
+  focusAt = null;
+  const center = (picked[0] + picked[1]) / 2;
+  const half = Math.max(picked[1] - picked[0], SHORTEST_PICK) / 2;
+  showPart(center - half, center + half);
+});
+$("gauges").addEventListener("pointercancel", () => { drag = null; });
+$("gauges").addEventListener("pointerleave", () => cursor !== null && !drag && moveCursor(null));
 $("gauges").addEventListener("keydown", (event) => {
-  const move = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-  if (!move || !chartReady()) return;
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!step || !chartReady()) return;
   event.preventDefault();
   const last = chartData.points.length - 1;
-  moveCursor(Math.min(Math.max((cursor ?? last + (move > 0 ? 0 : 1)) + move, 0), last));
+  moveCursor(Math.min(Math.max((cursor ?? last + (step > 0 ? 0 : 1)) + step, 0), last));
+  focusAt = chartData.points[cursor][0];
+  renderCursor();
 });
 $("gauges").addEventListener("blur", () => cursor !== null && moveCursor(null));
 new ResizeObserver(drawCharts).observe($("gauges"));
@@ -304,10 +458,12 @@ document.addEventListener("langchange", () => {
   drawCharts();
 });
 renderGauges();
+renderTools();
 
-// 主机每分钟记一次，所以这里也每分钟取一次
+// 图上多久多一个点，就多久取一次。过去的某一段不会变，不用再取
 onRefresh.push((online) => {
   $("gauges").classList.toggle("stale", !online);
   renderGauges();
-  if (online && Date.now() - chartLoadedAt > 60000) loadCharts();
+  const wait = Math.min(Math.max(chartData?.step ?? 0, 15), 300) * 1000;
+  if (online && !drag && (chartLoadedAt === 0 || (shown.range && Date.now() - chartLoadedAt >= wait))) loadCharts();
 });

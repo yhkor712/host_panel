@@ -1,14 +1,24 @@
 package main
 
 import (
+	"database/sql"
+	"errors"
+	"log"
 	"math"
+	"net/url"
+	"os"
 	"sync"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 const (
-	historyStep = time.Minute
-	historySize = 24 * 60 // 24 小时，每分钟一个点，约 50 KB 内存
+	sampleEvery = 5 * time.Second    // 固定采集，不管有没有人打开页面
+	saveEvery   = time.Minute        // 先放内存，一起写进硬盘，减少 SD 卡的写入次数
+	keepFor     = 7 * 24 * time.Hour // 更早的自动删除
+	maxPending  = 15 * 60 / 5        // 硬盘写不进去时，最多在内存里留 15 分钟
+	maxPoints   = 340                // 一张图最多几个点，多了也看不出来
 )
 
 // 走势图的数据，顺序与 point.values 一致。
@@ -21,110 +31,266 @@ const (
 	seriesCount
 )
 
+// 数据库里存整数比较省空间，百分比和温度保留一位小数。
+var seriesScale = [seriesCount]float64{10, 10, 10, 1, 1}
+
 type point struct {
 	at     int64 // Unix 秒
-	values [seriesCount]float32
+	values [seriesCount]float64
 }
 
-// History 只存在内存里，重启后重新开始，不写硬盘。
+// History 把走势存在 SQLite 里，重启后还在。
 type History struct {
-	mu     sync.Mutex
-	points []point
-	next   int // 写满后，下一个要覆盖的位置
+	mu      sync.Mutex
+	db      *sql.DB
+	pending []point // 还没写进硬盘的
+	failing bool    // 上次没写成功，避免每分钟写一行日志
 }
 
 // HistoryView 是给页面画图的数据。每个点是 [时间, CPU, 内存, 温度, 下载, 上传]，
-// 读不到的为 null。
+// 读不到的为 null。Points 是平均值，Peaks 是同一段时间里的最高值。
 type HistoryView struct {
 	Now    int64        `json:"now"`
-	Range  int64        `json:"range"`
+	From   int64        `json:"from"`
+	To     int64        `json:"to"`
 	Step   int64        `json:"step"`
 	Points [][]*float64 `json:"points"`
-	// 平均和最高按每分钟的数据算，不受合并影响
+	Peaks  [][]*float64 `json:"peaks"`
+	// 整段时间的平均和最高，不受合并影响
 	Average []*float64 `json:"average"`
 	Max     []*float64 `json:"max"`
 }
 
-// run 每分钟记一次。CPU 和网速是这一分钟的平均值。
+// openHistory 打开数据库。打不开时改存在内存里，走势照样能看，只是重启后会消失。
+func openHistory(path string) *History {
+	db, err := openDatabase(path)
+	if isDamaged(err) {
+		// 走势坏了可以重新累积，不能因此打不开面板
+		log.Printf("history.db is damaged, starting a new one: %v", err)
+		os.Remove(path + "-wal")
+		os.Remove(path + "-shm")
+		if err = os.Rename(path, path+".damaged"); err == nil {
+			db, err = openDatabase(path)
+		}
+	}
+	if err != nil {
+		log.Printf("cannot save trends, they will be lost after a restart: %v", err)
+		if db, err = openDatabase(""); err != nil {
+			log.Fatal(err)
+		}
+	}
+	return &History{db: db}
+}
+
+var errDamaged = errors.New("integrity check failed")
+
+func isDamaged(err error) bool {
+	const corrupt, notDatabase = 11, 26
+	var e *sqlite.Error
+	return errors.Is(err, errDamaged) || errors.As(err, &e) && (e.Code()&0xff == corrupt || e.Code()&0xff == notDatabase)
+}
+
+// openDatabase 的 path 为空时，数据只放在内存里。
+func openDatabase(path string) (*sql.DB, error) {
+	options := url.Values{"_pragma": {
+		"busy_timeout(5000)",
+		"journal_mode(WAL)", "synchronous(NORMAL)", // 断电也不会损坏，而且写得最少
+		"cache_size(-512)",
+		"temp_store(MEMORY)", // 容器里没有可以写的临时目录
+	}}
+	name := "file::memory:?" + options.Encode()
+	if path != "" {
+		name = (&url.URL{Scheme: "file", Path: path, RawQuery: options.Encode()}).String()
+	}
+	db, err := sql.Open("sqlite", name)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // 只放在内存里时，每个连接都是另一个数据库
+	var check string
+	if err = db.QueryRow("PRAGMA quick_check(1)").Scan(&check); err == nil && check != "ok" {
+		err = errDamaged
+	}
+	if err == nil {
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS samples (
+			at INTEGER PRIMARY KEY, cpu INTEGER, memory INTEGER, temperature INTEGER, rx INTEGER, tx INTEGER)`)
+	}
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// run 每 5 秒采集一次。CPU 和网速是这 5 秒的平均值。
 func (h *History) run(m *Monitor) {
-	previous, _ := m.sample()
-	time.Sleep(2 * time.Second) // 先很快记下第一个点，不用等一分钟
-	ticker := time.NewTicker(historyStep)
+	ticker := time.NewTicker(sampleEvery)
 	for {
-		p := point{at: time.Now().Unix()}
-		for i := range p.values {
-			p.values[i] = float32(math.NaN())
-		}
-		if now, err := m.sample(); err == nil {
-			if !previous.at.IsZero() {
-				r := ratesBetween(previous, now)
-				p.values[seriesCPU] = float32(r.cpu)
-				if r.network != nil {
-					p.values[seriesRx] = float32(r.network.RxPerSec)
-					p.values[seriesTx] = float32(r.network.TxPerSec)
-				}
-			}
-			previous = now
-		}
-		if u, err := m.memory(); err == nil {
-			p.values[seriesMemory] = float32(u.Percent)
-		}
-		if t, err := m.temperature(); err == nil {
-			p.values[seriesTemperature] = float32(t)
-		}
-		h.add(p)
+		h.add(m.measure())
 		<-ticker.C
 	}
+}
+
+// measure 采集一次，读不到的为 NaN。
+func (m *Monitor) measure() point {
+	p := point{}
+	for i := range p.values {
+		p.values[i] = math.NaN()
+	}
+	if r, err := m.refresh(); err == nil {
+		p.values[seriesCPU] = r.cpu
+		if r.network != nil {
+			p.values[seriesRx], p.values[seriesTx] = r.network.RxPerSec, r.network.TxPerSec
+		}
+	}
+	if u, err := m.memory(); err == nil {
+		p.values[seriesMemory] = u.Percent
+	}
+	if t, err := m.temperature(); err == nil {
+		p.values[seriesTemperature] = t
+	}
+	p.at = time.Now().Unix()
+	return p
 }
 
 func (h *History) add(p point) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.points) < historySize {
-		h.points = append(h.points, p)
-		return
+	h.pending = append(h.pending, p)
+	if len(h.pending)%int(saveEvery/sampleEvery) == 0 {
+		h.save()
 	}
-	h.points[h.next] = p
-	h.next = (h.next + 1) % historySize
 }
 
-// view 取最近一段时间的数据，并把每 step 时间内的点合并成平均值。
-func (h *History) view(now time.Time, span, step time.Duration) HistoryView {
-	v := HistoryView{
-		Now:    now.Unix(),
-		Range:  int64(span.Seconds()),
-		Step:   int64(step.Seconds()),
-		Points: [][]*float64{},
+// close 在程序停止前把剩下的写完。
+func (h *History) close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.save()
+	if err := h.db.Close(); err != nil {
+		log.Printf("close history: %v", err)
 	}
-	var all, bucket averages
-	bucketID, lastAt := int64(-1), int64(0)
-	flush := func() {
-		if bucketID >= 0 {
-			at := float64(lastAt)
-			v.Points = append(v.Points, append([]*float64{&at}, bucket.mean()...))
+}
+
+func (h *History) save() {
+	if len(h.pending) == 0 {
+		return
+	}
+	err := h.write(h.pending)
+	if err == nil {
+		h.pending, h.failing = h.pending[:0], false
+		return
+	}
+	if !h.failing {
+		log.Printf("cannot save trends: %v", err)
+	}
+	h.failing = true
+	if extra := len(h.pending) - maxPending; extra > 0 {
+		h.pending = append(h.pending[:0], h.pending[extra:]...)
+	}
+}
+
+func (h *History) write(points []point) error {
+	tx, err := h.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// 没有硬件时钟的树莓派校时后可能回到同一秒，以新的为准
+	insert, err := tx.Prepare(`INSERT OR REPLACE INTO samples VALUES (?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	for _, p := range points {
+		row := []any{p.at}
+		for i, v := range p.values {
+			if math.IsNaN(v) {
+				row = append(row, nil)
+			} else {
+				row = append(row, int64(math.Round(v*seriesScale[i])))
+			}
 		}
-		bucket = averages{}
+		if _, err := insert.Exec(row...); err != nil {
+			return err
+		}
 	}
+	oldest := points[len(points)-1].at - int64(keepFor.Seconds())
+	if _, err := tx.Exec(`DELETE FROM samples WHERE at <= ?`, oldest); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// chartStep 选出合适的间隔，让一张图的点数刚好够用。
+func chartStep(span int64) int64 {
+	steps := []int64{5, 10, 15, 30, 60, 120, 300, 600, 1800}
+	for _, step := range steps {
+		if span/step <= maxPoints {
+			return step
+		}
+	}
+	return steps[len(steps)-1]
+}
+
+const bucketQuery = `SELECT max(at),
+	count(cpu), sum(cpu), max(cpu), count(memory), sum(memory), max(memory),
+	count(temperature), sum(temperature), max(temperature), count(rx), sum(rx), max(rx), count(tx), sum(tx), max(tx)
+	FROM samples WHERE at >= ? AND at < ?`
+
+// view 取 (from, to] 的数据，并把每个间隔内的点合并成平均值和最高值。
+func (h *History) view(now, from, to int64) (HistoryView, error) {
+	step := chartStep(to - from)
+	v := HistoryView{Now: now, From: from, To: to, Step: step, Points: [][]*float64{}, Peaks: [][]*float64{}}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for i := range h.points {
-		p := h.points[(h.next+i)%len(h.points)]
-		// 没有硬件时钟的树莓派开机后会校时，时间对不上的旧点直接略过
-		if p.at <= v.Now-v.Range || p.at > v.Now || p.at < lastAt {
+	query, err := h.db.Prepare(bucketQuery)
+	if err != nil {
+		return v, err
+	}
+	defer query.Close()
+
+	var all averages
+	// 分段查比 GROUP BY 省内存，不用先把整段排序
+	for start := (from + 1) / step * step; start <= to; start += step {
+		first, end := max(start, from+1), min(start+step, to+1)
+		bucket, at, err := readBucket(query, first, end)
+		if err != nil {
+			return v, err
+		}
+		for _, p := range h.pending {
+			if p.at >= first && p.at < end {
+				bucket.add(p)
+				at = max(at, p.at)
+			}
+		}
+		if at == 0 {
 			continue
 		}
-		if id := p.at / v.Step; id != bucketID {
-			flush()
-			bucketID = id
-		}
-		lastAt = p.at
-		bucket.add(p)
-		all.add(p)
+		all.merge(bucket)
+		seconds := float64(at)
+		v.Points = append(v.Points, append([]*float64{&seconds}, bucket.mean()...))
+		v.Peaks = append(v.Peaks, append([]*float64{&seconds}, bucket.highest()...))
 	}
-	flush()
 	v.Average, v.Max = all.mean(), all.highest()
-	return v
+	return v, nil
+}
+
+func readBucket(query *sql.Stmt, from, to int64) (a averages, at int64, err error) {
+	var last sql.NullInt64
+	var sum, highest [seriesCount]sql.NullInt64
+	into := []any{&last}
+	for i := range seriesCount {
+		into = append(into, &a.count[i], &sum[i], &highest[i])
+	}
+	if err := query.QueryRow(from, to).Scan(into...); err != nil {
+		return a, 0, err
+	}
+	for i, scale := range seriesScale {
+		a.sum[i], a.max[i] = float64(sum[i].Int64)/scale, float64(highest[i].Int64)/scale
+	}
+	return a, last.Int64, nil
 }
 
 type averages struct {
@@ -133,16 +299,25 @@ type averages struct {
 }
 
 func (a *averages) add(p point) {
-	for i, value := range p.values {
-		f := float64(value)
-		if math.IsNaN(f) {
+	var one averages
+	for i, v := range p.values {
+		if !math.IsNaN(v) {
+			one.sum[i], one.max[i], one.count[i] = v, v, 1
+		}
+	}
+	a.merge(one)
+}
+
+func (a *averages) merge(b averages) {
+	for i := range seriesCount {
+		if b.count[i] == 0 {
 			continue
 		}
-		if a.count[i] == 0 || f > a.max[i] {
-			a.max[i] = f
+		if a.count[i] == 0 || b.max[i] > a.max[i] {
+			a.max[i] = b.max[i]
 		}
-		a.sum[i] += f
-		a.count[i]++
+		a.sum[i] += b.sum[i]
+		a.count[i] += b.count[i]
 	}
 }
 
