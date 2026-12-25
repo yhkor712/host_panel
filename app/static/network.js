@@ -2,12 +2,14 @@
 
 const NETWORK_REFRESH_MS = 30000;
 const WIFI_GIVE_UP_MS = 5 * 60 * 1000;
+const WIFI_SCAN_MS = 6000; // 扫描完所有频道大约要这么久
 
 let networkLoadedAt = 0;
 let network = null;
 let wasOnline = false;
 let wifi = null;
 let wifiTimer = null;
+let wifiScanning = false;
 let wifiChoice = null; // 正在填密码的网络，手动输入时 ssid 为空
 let wifiSwitch = null; // 已提交的切换：{ ssid, at }
 
@@ -103,10 +105,31 @@ async function openWifi() {
   $("wifiDialog").showModal();
   $("wifiClose").focus();
   const update = () => loadWifi().catch(() => {});
-  getJSON("/api/wifi/scan", { method: "POST" }).catch(() => {});
+  scanWifi();
   update();
   clearInterval(wifiTimer);
   wifiTimer = setInterval(update, 3000);
+}
+
+function renderWifiScan() {
+  $("wifiScan").textContent = wifiScanning ? t("Scanning…") : t("Scan");
+  $("wifiScan").disabled = wifiScanning;
+}
+
+// 主机扫描时不会说什么时候结束，所以等一段时间再取一次结果
+async function scanWifi() {
+  if (wifiScanning) return;
+  wifiScanning = true;
+  renderWifiScan();
+  try {
+    await getJSON("/api/wifi/scan", { method: "POST" });
+    await new Promise((done) => setTimeout(done, WIFI_SCAN_MS));
+    await loadWifi();
+  } catch (err) {
+    $("wifiHelp").textContent = t("Scan failed: {reason}", { reason: pick(reasonOf(err)) });
+  }
+  wifiScanning = false;
+  renderWifiScan();
 }
 
 function showWifiList() {
@@ -227,8 +250,10 @@ async function followWifiSwitch(online) {
 document.addEventListener("langchange", () => {
   renderNetwork();
   renderWifiReason();
+  renderWifiScan();
 });
 $("wifiBtn").addEventListener("click", openWifi);
+$("wifiScan").addEventListener("click", scanWifi);
 $("wifiClose").addEventListener("click", () => $("wifiDialog").close());
 $("wifiBack").addEventListener("click", () => {
   showWifiList();

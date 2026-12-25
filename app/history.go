@@ -28,11 +28,12 @@ const (
 	seriesTemperature
 	seriesRx
 	seriesTx
+	seriesGPU
 	seriesCount
 )
 
 // 数据库里存整数比较省空间，百分比和温度保留一位小数。
-var seriesScale = [seriesCount]float64{10, 10, 10, 1, 1}
+var seriesScale = [seriesCount]float64{10, 10, 10, 1, 1, 10}
 
 type point struct {
 	at     int64 // Unix 秒
@@ -47,7 +48,7 @@ type History struct {
 	failing bool    // 上次没写成功，避免每分钟写一行日志
 }
 
-// HistoryView 是给页面画图的数据。每个点是 [时间, CPU, 内存, 温度, 下载, 上传]，
+// HistoryView 是给页面画图的数据。每个点是 [时间, CPU, 内存, 温度, 下载, 上传, 显卡]，
 // 读不到的为 null。Points 是平均值，Peaks 是同一段时间里的最高值。
 type HistoryView struct {
 	Now    int64        `json:"now"`
@@ -113,7 +114,10 @@ func openDatabase(path string) (*sql.DB, error) {
 	}
 	if err == nil {
 		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS samples (
-			at INTEGER PRIMARY KEY, cpu INTEGER, memory INTEGER, temperature INTEGER, rx INTEGER, tx INTEGER)`)
+			at INTEGER PRIMARY KEY, cpu INTEGER, memory INTEGER, temperature INTEGER, rx INTEGER, tx INTEGER, gpu INTEGER)`)
+	}
+	if err == nil {
+		err = addGPUColumn(db)
 	}
 	if err != nil {
 		db.Close()
@@ -122,7 +126,17 @@ func openDatabase(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// run 每 5 秒采集一次。CPU 和网速是这 5 秒的平均值。
+// addGPUColumn 补上 1.4.0 的数据库没有的一栏，原来的走势保留。
+func addGPUColumn(db *sql.DB) error {
+	var found int
+	err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('samples') WHERE name = 'gpu'`).Scan(&found)
+	if err == nil && found == 0 {
+		_, err = db.Exec(`ALTER TABLE samples ADD COLUMN gpu INTEGER`)
+	}
+	return err
+}
+
+// run 每 5 秒采集一次。CPU、显卡和网速是这 5 秒的平均值。
 func (h *History) run(m *Monitor) {
 	ticker := time.NewTicker(sampleEvery)
 	for {
@@ -139,6 +153,9 @@ func (m *Monitor) measure() point {
 	}
 	if r, err := m.refresh(); err == nil {
 		p.values[seriesCPU] = r.cpu
+		if r.gpu != nil {
+			p.values[seriesGPU] = *r.gpu
+		}
 		if r.network != nil {
 			p.values[seriesRx], p.values[seriesTx] = r.network.RxPerSec, r.network.TxPerSec
 		}
@@ -197,7 +214,7 @@ func (h *History) write(points []point) error {
 	}
 	defer tx.Rollback()
 	// 没有硬件时钟的树莓派校时后可能回到同一秒，以新的为准
-	insert, err := tx.Prepare(`INSERT OR REPLACE INTO samples VALUES (?, ?, ?, ?, ?, ?)`)
+	insert, err := tx.Prepare(`INSERT OR REPLACE INTO samples (at, cpu, memory, temperature, rx, tx, gpu) VALUES (?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -235,7 +252,8 @@ func chartStep(span int64) int64 {
 
 const bucketQuery = `SELECT max(at),
 	count(cpu), sum(cpu), max(cpu), count(memory), sum(memory), max(memory),
-	count(temperature), sum(temperature), max(temperature), count(rx), sum(rx), max(rx), count(tx), sum(tx), max(tx)
+	count(temperature), sum(temperature), max(temperature), count(rx), sum(rx), max(rx), count(tx), sum(tx), max(tx),
+	count(gpu), sum(gpu), max(gpu)
 	FROM samples WHERE at >= ? AND at < ?`
 
 // view 取 (from, to] 的数据，并把每个间隔内的点合并成平均值和最高值。

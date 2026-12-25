@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -625,6 +626,74 @@ func TestHistoryRequests(t *testing.T) {
 		if w.Code != c.code || len(v.Points) != c.points {
 			t.Errorf("%s：返回 %d，%d 个点", c.query, w.Code, len(v.Points))
 		}
+	}
+}
+
+// 1.4.0 的数据库没有显卡一栏，更新后原来的走势要还在。
+func TestHistoryFromOldVersion(t *testing.T) {
+	path, now := filepath.Join(t.TempDir(), "history.db"), time.Now().Unix()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE samples (at INTEGER PRIMARY KEY, cpu INTEGER, memory INTEGER, temperature INTEGER, rx INTEGER, tx INTEGER);
+		INSERT INTO samples VALUES (?, 123, 456, 500, 7, 8)`, now-600); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	h := openHistory(path)
+	h.add(point{at: now, values: [seriesCount]float64{1, 2, 3, 4, 5, 66.6}})
+	h.close()
+	h = openHistory(path)
+	defer h.close()
+	v, err := h.view(now, now-3600, now)
+	if err != nil || len(v.Points) != 2 || *v.Points[0][1] != 12.3 || v.Points[0][1+seriesGPU] != nil || *v.Points[1][1+seriesGPU] != 66.6 {
+		t.Errorf("得到 %+v %v", v.Points, err)
+	}
+}
+
+func TestGPU(t *testing.T) {
+	dir := t.TempDir()
+	m := &Monitor{sysDir: dir}
+	write := func(path, text string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, path)), 0o755)
+		os.WriteFile(filepath.Join(dir, path), []byte(text), 0o644)
+	}
+	if c, _ := m.readGPU(); c != nil || m.gpuDriver() != "" || gpuBetween(c, c, time.Second) != nil {
+		t.Error("没有显卡时应为空")
+	}
+	use := func(change func()) float64 {
+		t.Helper()
+		a, _ := m.readGPU()
+		change()
+		b, _ := m.readGPU()
+		v := gpuBetween(a, b, 5*time.Second)
+		if v == nil {
+			t.Fatal("读不到使用率")
+		}
+		return *v
+	}
+	// AMD
+	write("class/drm/card1/device/gpu_busy_percent", "37\n")
+	if v := use(func() {}); v != 37 {
+		t.Errorf("AMD 得到 %v", v)
+	}
+	// Intel：5 秒里空闲了 4 秒
+	write("class/drm/card0/gt/gt0/rc6_residency_ms", "1000\n")
+	if v := use(func() { write("class/drm/card0/gt/gt0/rc6_residency_ms", "5000\n") }); v != 20 {
+		t.Errorf("Intel 得到 %v", v)
+	}
+	// 树莓派：几个队列同时工作时取最忙的，cpu 队列不算
+	const head = "queue\ttimestamp\tjobs\truntime\n"
+	write("class/drm/card0/device/gpu_stats", head+"bin\t1000\t1\t100\nrender\t1000\t1\t200\ncpu\t1000\t0\t0\n")
+	os.Symlink("/x/drivers/v3d", filepath.Join(dir, "class/drm/card0/device/driver"))
+	if v := use(func() {
+		write("class/drm/card0/device/gpu_stats", head+"bin\t2000\t2\t200\nrender\t2000\t3\t700\ncpu\t2000\t9\t1000\n")
+	}); v != 50 {
+		t.Errorf("树莓派得到 %v", v)
+	}
+	if name := m.gpuDriver(); name != "v3d" {
+		t.Errorf("驱动 %q", name)
 	}
 }
 

@@ -365,10 +365,26 @@ main { padding-block: 16px; }
   grid-template-columns: 168px 128px minmax(0, 1fr) 112px;
   align-items: center;
   column-gap: 16px;
+  flex: 1 0 auto;
   min-height: 66px;
   padding-block: 5px;
   border-top: 1px solid var(--hairline);
 }
+
+/* 右边比较高的时候，走势跟着变高，下面不留空 */
+.status-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+#gauges {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
+.axis,
+.gauge.bar { flex: none; }
 
 .gauge:first-child,
 .axis + .gauge { border-top: 0; }
@@ -425,7 +441,9 @@ main { padding-block: 16px; }
 }
 
 .gauge-chart {
-  height: 48px;
+  position: relative;
+  align-self: stretch;
+  min-height: 48px;
   touch-action: pan-y;
   cursor: crosshair;
   user-select: none;
@@ -433,11 +451,31 @@ main { padding-block: 16px; }
 }
 
 .gauge-chart svg {
-  display: block;
+  position: absolute;
+  inset: 0;
   overflow: visible;
 }
 
 .chart-grid { stroke: var(--hairline); }
+
+.chart-limit {
+  stroke: var(--warning);
+  stroke-dasharray: 4 4;
+  opacity: 0.7;
+}
+
+/* 描一圈底色，压在线上也看得清 */
+.chart-scale {
+  fill: var(--text-2);
+  stroke: var(--surface);
+  stroke-width: 3;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-now { fill: var(--accent); }
 .chart-area { fill: var(--accent); opacity: 0.12; }
 .chart-peak { fill: var(--accent); opacity: 0.32; }
 .chart-select { fill: var(--accent); opacity: 0.22; }
@@ -483,9 +521,7 @@ main { padding-block: 16px; }
 /* 时间轴和曲线对齐：左边两列加间距，右边一列加间距 */
 .axis {
   position: relative;
-  display: flex;
-  justify-content: space-between;
-  min-height: 20px;
+  height: 20px;
   margin: 0 128px 0 328px;
   color: var(--text-2);
   font-size: 12px;
@@ -493,12 +529,15 @@ main { padding-block: 16px; }
   white-space: nowrap;
 }
 
+.axis > span {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
 .axis.picking > span:not(.axis-cursor) { opacity: 0.3; }
 
 .axis-cursor {
-  position: absolute;
   padding-inline: 4px;
-  transform: translateX(-50%);
   background: var(--surface);
   color: var(--text);
   font-weight: 600;
@@ -666,6 +705,31 @@ input:focus-visible {
 /* 网址里的 #settings 会让浏览器滚到这里，留出距离就会停在页面最上面 */
 #settings { scroll-margin-top: 100vh; }
 #settings .side { grid-template-columns: minmax(0, 1fr); }
+#settings .columns { align-items: start; }
+
+#settings .mqtt-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  padding-block: 4px 8px;
+}
+
+.mqtt-state {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.mqtt-state::before {
+  content: "";
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-2);
+}
+
+.mqtt-state[data-state="on"]::before { background: var(--online); }
+.mqtt-state[data-state="error"]::before { background: var(--offline); }
 
 .settings-head {
   display: flex;
@@ -712,6 +776,7 @@ input:focus-visible {
 }
 
 .color-fields,
+.mqtt-fields,
 .port-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -789,6 +854,7 @@ input[type="color"]:not([type="checkbox"]) {
 
   .gauge-chart,
   .gauge-bar { grid-column: 1 / -1; }
+  .gauge-chart { min-height: 64px; }
 
   .gauge-range {
     display: flex;

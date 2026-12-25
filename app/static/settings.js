@@ -1,4 +1,4 @@
-// 设置页面：配色，以及 Dockge 和 Cockpit 的端口。
+// 设置页面：配色、Dockge 和 Cockpit 的端口，以及 MQTT。
 
 const PRESETS = [
   { name: () => t("Default"), ...NO_COLORS },
@@ -13,6 +13,8 @@ const COLOR_FIELDS = ["accent", "background"];
 let draft = structuredClone(NO_COLORS); // 正在编辑的配色，还没有保存
 let settingsChanged = false;
 let settingsError = () => "";
+let mqtt = null; // 主机上的 MQTT 设置和连接情况，不包含密码
+let mqttTimer = null;
 
 const settingsOpen = () => location.hash === "#settings";
 const currentTheme = () => document.documentElement.getAttribute("data-theme");
@@ -74,6 +76,54 @@ function setColor(field, value) {
   changeColors();
 }
 
+/* ---------- MQTT ---------- */
+
+function renderMQTT() {
+  const saved = mqtt?.has_password && !$("mqttPassword").value;
+  $("mqttPassword").placeholder = saved ? t("Saved, leave empty to keep") : "";
+  let state = "off";
+  let text = t("Not used");
+  if (mqtt === null) text = t("Loading…");
+  else if (mqtt.error) [state, text] = ["error", pick(mqtt.error)];
+  else if (mqtt.connected) [state, text] = ["on", t("Connected")];
+  else if (mqtt.server) text = t("Connecting…");
+  $("mqttState").dataset.state = state;
+  $("mqttState").textContent = text;
+}
+
+async function loadMQTT(fill = false) {
+  try {
+    mqtt = await getJSON("/api/mqtt");
+  } catch {
+    return; // 下次再取
+  }
+  if (fill) {
+    $("mqttServer").value = mqtt.server;
+    $("mqttUsername").value = mqtt.username;
+    $("mqttPassword").value = "";
+    $("mqttTopic").value = mqtt.topic;
+    $("mqttDiscovery").checked = mqtt.server ? mqtt.discovery : true;
+  }
+  renderMQTT();
+}
+
+// 密码没有填就沿用保存过的。清掉用户名就不再需要密码
+async function saveMQTT() {
+  if (mqtt === null) return;
+  const next = {
+    server: $("mqttServer").value.trim(),
+    username: $("mqttUsername").value.trim(),
+    password: $("mqttPassword").value || null,
+    topic: $("mqttTopic").value.trim(),
+    discovery: $("mqttDiscovery").checked,
+  };
+  if (!next.username && !next.password) next.password = "";
+  const same = !next.password && ["server", "username", "topic", "discovery"].every((key) => next[key] === mqtt[key]);
+  if (same || (!next.server && !mqtt.server)) return;
+  await postJSON("/api/mqtt", next);
+  await loadMQTT(true);
+}
+
 // 打开设置，或者主机上的设置重新读到时，填入现在的值
 function fillSettings() {
   draft = structuredClone(info.settings.colors);
@@ -82,12 +132,15 @@ function fillSettings() {
   $("settingsSave").disabled = !infoLoaded;
   showSettingsError();
   renderColorFields();
+  loadMQTT(true);
 }
 
 function showView() {
   const open = settingsOpen();
   document.body.dataset.view = open ? "settings" : "home";
   $("settings").classList.toggle("hidden", !open);
+  clearInterval(mqttTimer);
+  if (open) mqttTimer = setInterval(() => { if (!document.hidden) loadMQTT(); }, 3000);
   if (open) {
     fillSettings();
     window.scrollTo(0, 0);
@@ -95,6 +148,9 @@ function showView() {
     showColors(info.settings.colors); // 没有保存的配色不保留
   }
 }
+
+const postJSON = (path, body) =>
+  getJSON(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 async function saveSettings(event) {
   event.preventDefault();
@@ -109,14 +165,11 @@ async function saveSettings(event) {
   $("settingsSave").disabled = true;
   showSettingsError();
   try {
-    await getJSON("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(next),
-    });
+    await postJSON("/api/settings", next);
     info.settings = structuredClone(next);
-    settingsChanged = false;
     renderInfo();
+    await saveMQTT();
+    settingsChanged = false;
     showNotice(() => t("Saved"), "info", true);
   } catch (err) {
     showSettingsError(() => pick(reasonOf(err)));
@@ -129,6 +182,7 @@ $("settingsBtn").addEventListener("click", () => { location.hash = settingsOpen(
 $("settingsBack").addEventListener("click", () => { location.hash = ""; });
 $("settingsForm").addEventListener("submit", saveSettings);
 $("settingsForm").addEventListener("input", () => { settingsChanged = true; });
+$("mqttPassword").addEventListener("input", renderMQTT);
 for (const button of document.querySelectorAll("[data-theme-choice]")) {
   button.addEventListener("click", () => chooseTheme(button.dataset.themeChoice));
 }
@@ -145,6 +199,7 @@ document.addEventListener("themechange", () => { if (settingsOpen()) renderColor
 document.addEventListener("langchange", () => {
   if (!settingsOpen()) return;
   renderColorFields();
+  renderMQTT();
   showSettingsError(settingsError);
 });
 window.addEventListener("hashchange", showView);

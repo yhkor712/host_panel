@@ -53,6 +53,7 @@ type Status struct {
 	Network        *Network `json:"network"`
 
 	// 以下不是每台主机都有，没有时页面不显示
+	GPUPercent *float64 `json:"gpu_percent"`
 	Swap       *Usage   `json:"swap"`
 	CPUMHz     *float64 `json:"cpu_mhz"`
 	FanRPM     *float64 `json:"fan_rpm"`
@@ -65,11 +66,13 @@ type counters struct {
 	idle, total uint64
 	rx, tx      uint64
 	hasNet      bool
+	gpu         *gpuCounters
 	at          time.Time
 }
 
 type rates struct {
 	cpu     float64
+	gpu     *float64
 	network *Network
 }
 
@@ -100,7 +103,7 @@ func (m *Monitor) Read() Status {
 	s.UptimeSeconds = keep(m, "uptime", func() (float64, error) { return m.firstNumber("uptime") })
 	s.Load1 = keep(m, "load", func() (float64, error) { return m.firstNumber("loadavg") })
 	if r := keep(m, "CPU", m.rates); r != nil {
-		s.CPUPercent, s.Network = &r.cpu, r.network
+		s.CPUPercent, s.GPUPercent, s.Network = &r.cpu, r.gpu, r.network
 	}
 	s.Memory = keep(m, "memory", m.memory)
 	s.Disk = keep(m, "disk", m.disk)
@@ -239,6 +242,7 @@ func (m *Monitor) sample() (counters, error) {
 	line, _, _ := bytes.Cut(data, []byte("\n"))
 	c, err := parseCPU(string(line))
 	c.rx, c.tx, c.hasNet = m.networkBytes()
+	c.gpu, _ = m.readGPU()
 	c.at = time.Now()
 	return c, err
 }
@@ -298,6 +302,7 @@ func ratesBetween(a, b counters) rates {
 		busy := total - (float64(b.idle) - float64(a.idle))
 		r.cpu = round1(min(max(100*busy/total, 0), 100))
 	}
+	r.gpu = gpuBetween(a.gpu, b.gpu, b.at.Sub(a.at))
 	if a.hasNet && b.hasNet {
 		r.network = &Network{RxTotal: b.rx, TxTotal: b.tx}
 		// 网卡被拔掉或重置时累计值会变小，这一次就当作没有流量

@@ -2,11 +2,12 @@
 
 单台主机的状态和电源面板。每台主机各装一份，只管自己。
 
-- **状态**：CPU、内存、硬盘、温度、网速，以及最近 7 天的走势，可以放大到每 5 秒
+- **状态**：CPU、显卡、内存、硬盘、温度、网速，以及最近 7 天的走势，可以放大到每 5 秒
 - **网络**：各网卡的 IP、MAC、WiFi 信号、网关和 DNS，还可以切换 WiFi
 - **详情**：机型、处理器、供电、风扇、固态硬盘温度等，读不到的不显示
 - **电源**：关机、重启
-- **设置**：中英文、配色，以及 Dockge 和 Cockpit 的端口
+- **设置**：中英文、配色、MQTT，以及 Dockge 和 Cockpit 的端口
+- **MQTT**：把数据送到 MQTT 服务器，可以自动加入 Home Assistant
 - **更新**：显示版本号，有新版本时可以在网页上更新
 
 ## 特点
@@ -88,7 +89,9 @@ sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 - 点一下曲线上的位置，再按 +。手机和电脑都可以。
 - 用鼠标在曲线上拖选一段。
 
-时间范围比较长时，线是平均值，上方的浅色是那段时间里的最高值。
+时间范围比较长时，线是平均值，上方的浅色是那段时间里的最高值。虚线是偏高的界线。
+
+显卡能读到使用率才会显示：树莓派 4 和 5、AMD、Intel（用没有休眠的时间估算）。Pi Zero 2 W 和 NVIDIA 读不到。
 
 ## 设置页面
 
@@ -98,7 +101,22 @@ sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 - **配色**：选一组预设，或者自己填主色和背景色。深色和浅色分开设。文字会看不清楚的颜色不能保存。
 - **端口**：Dockge 和 Cockpit 的端口，留空就不显示链接。`LINKS` 里有同名的网址时只换端口，没有的话用打开面板的地址。
 
+- **MQTT**：填服务器就开始发送，清空就停止，见下面。
+
 旧的 `docker-compose.yml` 要在 `volumes` 里加上 `- ./data:/data` 才能保存。走势也存在这里，没有加的话重启后会消失。
+
+## MQTT
+
+在设置页面填服务器，例如 `192.168.0.10:1883`，要加密就写 `mqtts://主机名`。每 30 秒发送一次，下面的 `u5b` 是页面上显示的主机名称，可以改主题。多台主机送到同一个服务器时，主题要不一样。
+
+| 主题 | 内容 |
+|------|------|
+| `host_panel/u5b/state` | 所有数据，JSON，例如 `{"cpu_percent":7,"temperature":52.1,…}` |
+| `host_panel/u5b/status` | `online` 或 `offline`，断线时由服务器改成 `offline` |
+
+勾选 Add to Home Assistant automatically（自动加入 Home Assistant）的话，Home Assistant 接了同一个 MQTT 服务器，就会自动出现这台主机。取消勾选会移除。
+
+只会发送数据，不能用 MQTT 关机。密码保存在 `data/mqtt.json`，不会显示在页面上。打开设置不用密码，所以改服务器或用户名时要重新输入 MQTT 密码，避免被送到别的地方。
 
 ## 配置
 
@@ -163,6 +181,7 @@ Pi Zero 内存小，不要在上面编译。镜像是公开的，不要把密码
 - `GET /api/wifi`：附近的 WiFi 和切换进度
 - `POST /api/wifi/scan`、`/api/wifi/connect`、`/api/wifi/confirm`：重新扫描、切换（要带 `panel_password`）、确认保留
 - `POST /api/settings`：保存设置
+- `GET /api/mqtt`、`POST /api/mqtt`：MQTT 的连接情况、保存设置，`password` 为 `null` 表示不改
 - `GET /api/update`、`POST /api/update/check`：有没有新版本、马上检查
 - `POST /api/update`：`{"panel_password":"…"}`，开始更新
 - `POST /api/check-password`：`{"panel_password":"…"}`，只检查密码

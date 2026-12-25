@@ -13,6 +13,7 @@ type Hardware struct {
 	Cores  int      `json:"cores"`
 	MaxMHz *float64 `json:"max_mhz"`
 	Kernel string   `json:"kernel"`
+	GPU    string   `json:"gpu"` // 驱动名称，读不到使用率时为空
 }
 
 func (m *Monitor) Hardware() Hardware {
@@ -22,6 +23,7 @@ func (m *Monitor) Hardware() Hardware {
 		Cores:  runtime.NumCPU(),
 		MaxMHz: optional(func() (float64, error) { return m.cpuMHz("cpuinfo_max_freq") }),
 		Kernel: strings.TrimSpace(string(kernel)),
+		GPU:    m.gpuDriver(),
 	}
 }
 

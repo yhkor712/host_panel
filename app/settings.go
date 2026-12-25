@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 )
 
@@ -80,7 +81,23 @@ func (s *settingsStore) get() Settings {
 	return s.current
 }
 
-// save 先写到旁边再换过去，这样中途断电也不会留下半个文件。
+// writeSettings 先写到旁边再换过去，这样中途断电也不会留下半个文件。
+func writeSettings(path string, data []byte, mode fs.FileMode) error {
+	temporary := filepath.Join(filepath.Dir(path), "."+strings.TrimSuffix(filepath.Base(path), ".json")+".tmp")
+	err := os.WriteFile(temporary, append(data, '\n'), mode)
+	if err == nil {
+		err = os.Rename(temporary, path)
+	}
+	if err != nil {
+		log.Printf("save settings: %v", err)
+		if errors.Is(err, fs.ErrPermission) {
+			return errDataNoWrite
+		}
+		return errCannotSave
+	}
+	return nil
+}
+
 func (s *settingsStore) save(next Settings) error {
 	if err := next.validate(); err != nil {
 		return err
@@ -91,16 +108,8 @@ func (s *settingsStore) save(next Settings) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	temporary := filepath.Join(filepath.Dir(s.path), ".settings.tmp")
-	if err = os.WriteFile(temporary, append(data, '\n'), 0o644); err == nil {
-		err = os.Rename(temporary, s.path)
-	}
-	if err != nil {
-		log.Printf("save settings: %v", err)
-		if errors.Is(err, fs.ErrPermission) {
-			return errDataNoWrite
-		}
-		return errCannotSave
+	if err := writeSettings(s.path, data, 0o644); err != nil {
+		return err
 	}
 	s.current = next
 	return nil

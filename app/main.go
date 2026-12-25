@@ -37,6 +37,7 @@ type server struct {
 	sudo     hostPassword
 	update   updateControl
 	settings *settingsStore
+	mqtt     *Publisher
 }
 
 // wifiControl 由 WiFi 实现，测试时可以替换。
@@ -81,6 +82,13 @@ func main() {
 		log.Printf("cannot ask the host for its OS name, reading os-release: %v", err)
 	}
 	go s.history.run(s.monitor)
+
+	name := orDefault(cfg.HostName, s.monitor.hostName())
+	if cfg.DryRun {
+		name += " test" // 和同一台主机上正式的分开
+	}
+	s.mqtt = newPublisher(mqttPath(cfg.DataDir), name, s.monitor.model(), s.monitor.Read)
+	s.mqtt.start()
 	if cfg.DryRun {
 		s.power = dryRun{}
 		log.Print("test mode: shutdown and reboot are not executed")
@@ -124,6 +132,7 @@ func main() {
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+	s.mqtt.close()
 	s.history.close()
 	log.Print("stopped")
 }
@@ -152,6 +161,8 @@ func (s *server) routes() http.Handler {
 	app.HandleFunc("POST /api/wifi/confirm", s.handleWiFiConfirm)
 	app.HandleFunc("POST /api/power", s.handlePower)
 	app.HandleFunc("POST /api/settings", s.handleSettings)
+	app.HandleFunc("GET /api/mqtt", s.handleMQTTState)
+	app.HandleFunc("POST /api/mqtt", s.handleMQTT)
 	app.HandleFunc("GET /api/update", s.handleUpdateState)
 	app.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
 	app.HandleFunc("POST /api/update", s.handleUpdate)
@@ -377,6 +388,17 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	var next Settings
 	if readJSON(w, r, &next) {
 		finish(w, s.settings.save(next))
+	}
+}
+
+func (s *server) handleMQTTState(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.mqtt.State())
+}
+
+func (s *server) handleMQTT(w http.ResponseWriter, r *http.Request) {
+	var body MQTTRequest
+	if readJSON(w, r, &body) {
+		finish(w, s.mqtt.Save(body))
 	}
 }
 

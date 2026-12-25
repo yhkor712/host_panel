@@ -2,7 +2,6 @@
 // 指到曲线上某个时间，所有行一起变成那个时间的数值。
 // 放大：先点一下位置再按 +，用鼠标也可以直接拖选一段。
 
-const CHART_HEIGHT = 48;
 const LEVEL_TEXT = { warning: () => t("High"), critical: () => t("Critical") };
 const percentText = (v) => [String(Math.round(v)), "%"];
 const degreeText = (v) => [String(Math.round(v)), "°C"];
@@ -14,9 +13,10 @@ const speedText = (v) => {
 const coresText = (count) => (count === 1 ? t("1 core") : t("{count} cores", { count: count ?? "?" }));
 
 // warning / critical 是提醒的界线；树莓派约 80°C 开始降频
+// series 是这一项在走势数据里的位置。from: 0 的从零画起，其他的只画有变化的范围
 const GAUGES = [
   {
-    label: () => t("CPU"), format: percentText, min: 0, max: 100, warning: 85, critical: 95,
+    label: () => t("CPU"), series: 1, format: percentText, from: 0, warning: 85, critical: 95,
     now: (s) => s.cpu_percent,
     notes: (s) => [
       joinText([coresText(info.hardware?.cores), s.cpu_mhz != null && `${(s.cpu_mhz / 1000).toFixed(1)} GHz`]),
@@ -24,22 +24,28 @@ const GAUGES = [
     ],
   },
   {
-    label: () => t("Memory"), format: percentText, min: 0, max: 100, warning: 80, critical: 90,
+    // 不是每台主机都读得到
+    label: () => t("GPU"), series: 6, format: percentText, from: 0, optional: true,
+    now: (s) => s.gpu_percent,
+    notes: () => [info.hardware?.gpu],
+  },
+  {
+    label: () => t("Memory"), series: 2, format: percentText, warning: 80, critical: 90,
     now: (s) => s.memory?.percent,
     notes: (s) => [usageText(s.memory), s.swap && t("Swap {usage}", { usage: usageText(s.swap) })],
   },
   {
-    label: () => t("Temp"), format: degreeText, min: 30, max: 90, warning: 70, critical: 80,
+    label: () => t("Temp"), series: 3, format: degreeText, warning: 70, critical: 80,
     now: (s) => s.temperature,
     notes: (s) => [s.fan_rpm != null && (s.fan_rpm > 0 ? t("Fan {speed} RPM", { speed: Math.round(s.fan_rpm) }) : t("Fan stopped"))],
   },
   {
-    label: () => t("Download"), format: speedText, min: 0, max: 10240,
+    label: () => t("Download"), series: 4, format: speedText, from: 0,
     now: (s) => s.network?.rx_per_sec,
     notes: (s) => [s.network && t("Total {size}", { size: sizeText(s.network.rx_total) })],
   },
   {
-    label: () => t("Upload"), format: speedText, min: 0, max: 10240,
+    label: () => t("Upload"), series: 5, format: speedText, from: 0,
     now: (s) => s.network?.tx_per_sec,
     notes: (s) => [s.network && t("Total {size}", { size: sizeText(s.network.tx_total) })],
   },
@@ -68,7 +74,7 @@ let drag = null; // 正在用鼠标拖选
 
 const gaugeRows = GAUGES.map((gauge) => {
   const row = document.createElement("div");
-  row.className = "gauge";
+  row.className = `gauge${gauge.bar ? " bar" : ""}${gauge.optional ? " hidden" : ""}`;
   row.innerHTML = `
     <div class="gauge-name"><span class="gauge-label"></span><span class="gauge-notes"></span></div>
     <div class="gauge-now"><span class="gauge-number">—</span><span class="gauge-unit"></span><span class="gauge-level"></span></div>
@@ -78,7 +84,7 @@ const gaugeRows = GAUGES.map((gauge) => {
   const find = (name) => row.querySelector(`.gauge-${name}`);
   return {
     gauge, row, label: find("label"), notes: find("notes"), number: find("number"), unit: find("unit"), level: find("level"),
-    range: find("range"), chart: find("chart"), bar: find("bar"), scale: null,
+    range: find("range"), chart: find("chart"), bar: find("bar"), scale: null, summary: [],
   };
 });
 const chartRows = gaugeRows.filter((r) => r.chart);
@@ -97,12 +103,12 @@ function renderGauges() {
   const point = cursor === null ? null : chartData.points[cursor];
   for (const r of gaugeRows) {
     const { gauge } = r;
-    const seriesIndex = chartRows.indexOf(r);
-    const value = point && !gauge.bar ? point[seriesIndex + 1] : status && gauge.now(status);
+    const value = point && !gauge.bar ? point[gauge.series] : status && gauge.now(status);
     const known = value != null;
     const level = !known || !gauge.warning ? "" : value >= gauge.critical ? "critical" : value >= gauge.warning ? "warning" : "";
     const [number, unit] = known ? gauge.format(value) : ["—", ""];
 
+    if (gauge.optional && status) r.row.classList.toggle("hidden", gauge.now(status) == null && !seriesKnown(gauge.series));
     r.row.dataset.level = level;
     r.label.textContent = gauge.label();
     r.number.textContent = number;
@@ -118,12 +124,30 @@ function renderGauges() {
         }),
       );
     }
+    if (r.chart) {
+      const peak = point && chartData.step > 5 ? chartData.peaks[cursor][gauge.series] : null;
+      showLines(r.range, peak == null ? (point ? [] : r.summary) : [t("Max {value}", { value: valueText(gauge, peak) })]);
+    }
     if (r.bar) {
       r.bar.setAttribute("aria-label", gauge.label());
       r.bar.querySelector(".fill").style.width = `${known ? Math.min(Math.max(value, 0), 100) : 0}%`;
       if (known) r.bar.setAttribute("aria-valuenow", Math.round(value));
     }
   }
+}
+
+const seriesKnown = (series) => chartData?.points.some((p) => p[series] != null) ?? false;
+const scaleText = (gauge, v) => valueText(gauge, v).replace(/\.0(?= )/, "");
+const valueText = (gauge, v) => gauge.format(v).join(gauge.format === speedText ? " " : "");
+
+function showLines(parent, lines) {
+  parent.replaceChildren(
+    ...lines.map((line) => {
+      const span = document.createElement("span");
+      span.textContent = line;
+      return span;
+    }),
+  );
 }
 
 /* ---------- 走势 ---------- */
@@ -140,13 +164,61 @@ function pointTime(seconds) {
   return clock(seconds, chartData.step < 60);
 }
 
-// 图太窄时少写一点，文字才不会挤在一起
-function axisLabels() {
-  const width = chartRows[0].chart.clientWidth;
-  const times = width < 220 ? [axisFrom, axisTo] : [axisFrom, (axisFrom + axisTo) / 2, axisTo];
-  if (axisTo - axisFrom > RANGES["24h"]) return times.map(width < 300 ? day : dayAndClock);
-  if (shown.range) return times.map((at) => clock(at));
-  return times.map((at, i) => (i === 0 || day(at) !== day(times[i - 1]) ? dayAndClock(at) : clock(at)));
+const TIME_STEPS = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800];
+
+// timeTicks 在整点、整天这样的时间放刻度，两个之间至少隔开一段距离
+function timeTicks(width) {
+  const span = axisTo - axisFrom;
+  const step = TIME_STEPS.find((s) => (s / span) * width >= 72) ?? span;
+  const zone = new Date(axisFrom * 1000).getTimezoneOffset() * 60;
+  const ticks = [];
+  for (let at = Math.ceil((axisFrom - zone) / step) * step + zone; at <= axisTo; at += step) ticks.push(at);
+  return ticks;
+}
+
+// 半夜那一格写日期。看过去的某一段时，第一格也写，才知道是哪一天
+function tickText(at, index) {
+  const midnight = clock(at) === "00:00";
+  if (midnight) return day(at);
+  return index === 0 && !shown.range && day(at) !== day(hostNow()) ? dayAndClock(at) : clock(at);
+}
+
+function drawAxis(width) {
+  const labels = timeTicks(width).map((at, i) => {
+    const span = document.createElement("span");
+    span.textContent = tickText(at, i);
+    span.dataset.at = at;
+    return span;
+  });
+  $("axis").replaceChildren(...labels);
+  let end = -Infinity;
+  for (const label of labels) {
+    const half = label.offsetWidth / 2;
+    const left = Math.min(Math.max(((label.dataset.at - axisFrom) / (axisTo - axisFrom)) * width, half), width - half);
+    // 靠边的会被推进来，碰到前一个就不写
+    if (left - half < end + 8) {
+      label.remove();
+      continue;
+    }
+    label.style.left = `${left}px`;
+    end = left + half;
+  }
+}
+
+// 数值刻度：选一个刚好放得下的整数
+const NICE = [1, 2, 5, 10, 20, 50, 100, 200, 500];
+
+function valueScale(gauge, known) {
+  const top = Math.max(...known);
+  if (gauge.format === speedText) {
+    let unit = 1024;
+    while (top > 500 * unit) unit *= 1024;
+    return { low: 0, high: NICE.find((n) => n * unit >= top) * unit };
+  }
+  if (gauge.from === 0) return { low: 0, high: [10, 20, 50, 100].find((n) => n >= top) ?? 100 };
+  const low = Math.floor(Math.min(...known) / 10) * 10;
+  const high = Math.ceil(top / 10) * 10;
+  return high - low >= 20 ? { low, high } : { low: Math.max(high - 20, 0), high: Math.max(high, 20) };
 }
 
 function svg(tag, attrs) {
@@ -161,9 +233,9 @@ function drawCharts() {
   if (!chartData) return;
   if (!chartReady()) {
     cursor = null;
-    for (const { chart, range } of chartRows) {
-      chart.replaceChildren();
-      range.replaceChildren();
+    for (const r of chartRows) {
+      r.chart.replaceChildren();
+      r.summary = [];
     }
     $("axis").textContent = shown.range ? t("Collecting data") : t("No data");
     renderGauges();
@@ -173,80 +245,83 @@ function drawCharts() {
   const { from, to, points } = chartData;
   axisFrom = shown.range ? Math.max(from, Math.min(points[0][0], to - 600)) : from;
   axisTo = to;
-  chartRows.forEach((r, i) => drawChart(r, i, axisFrom, axisTo));
-  $("axis").replaceChildren(
-    ...axisLabels().map((text) => {
-      const span = document.createElement("span");
-      span.textContent = text;
-      return span;
-    }),
-  );
+  for (const r of chartRows) if (!r.gauge.optional || seriesKnown(r.gauge.series)) drawChart(r, axisFrom, axisTo);
+  drawAxis(chartRows[0].chart.clientWidth);
   const cursorTime = document.createElement("span");
   cursorTime.className = "axis-cursor hidden";
   $("axis").append(cursorTime);
   renderCursor();
 }
 
-function drawChart(r, index, from, to) {
-  const { gauge, chart, range } = r;
+function drawChart(r, from, to) {
+  const { gauge, chart } = r;
   const width = chart.clientWidth;
+  const height = chart.clientHeight;
   const { points, peaks, step, average, max } = chartData;
-  const known = [...points, ...peaks].map((p) => p[index + 1]).filter((v) => v != null);
-  const low = Math.min(gauge.min, ...known);
-  const high = Math.max(gauge.max, ...known);
-  const x = (t) => ((t - from) / (to - from)) * width;
-  const y = (v) => CHART_HEIGHT - 1 - ((v - low) / (high - low)) * (CHART_HEIGHT - 2);
-  const text = (v) => gauge.format(v).join(gauge.format === speedText ? " " : "");
+  const index = gauge.series;
+  const known = [...points, ...peaks].map((p) => p[index]).filter((v) => v != null);
+  const { low, high } = known.length ? valueScale(gauge, known) : { low: 0, high: 1 };
+  const x = (at) => ((at - from) / (to - from)) * width;
+  const y = (v) => height - 1 - ((v - low) / (high - low)) * (height - 2);
 
-  const summary = known.length
-    ? [t("Max {value}", { value: text(max[index]) }), t("Avg {value}", { value: text(average[index]) })]
+  r.summary = known.length
+    ? [t("Max {value}", { value: valueText(gauge, max[index - 1]) }), t("Avg {value}", { value: valueText(gauge, average[index - 1]) })]
     : [];
-  range.replaceChildren(
-    ...summary.map((line) => {
-      const span = document.createElement("span");
-      span.textContent = line;
-      return span;
-    }),
-  );
 
   const root = svg("svg", {
-    width, height: CHART_HEIGHT, viewBox: `0 0 ${width} ${CHART_HEIGHT}`, role: "img",
-    "aria-label": t("{name} trend: {summary}", { name: gauge.label(), summary: joinText(summary) || t("No data") }),
+    width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
+    "aria-label": t("{name} trend: {summary}", { name: gauge.label(), summary: joinText(r.summary) || t("No data") }),
   });
-  for (const lineY of [0.5, CHART_HEIGHT - 0.5]) {
-    root.append(svg("line", { class: "chart-grid", x1: 0, x2: width, y1: lineY, y2: lineY }));
+  const middle = (low + high) / 2;
+  for (const v of [low, middle, high]) root.append(svg("line", { class: "chart-grid", x1: 0, x2: width, y1: y(v), y2: y(v) }));
+  for (const at of timeTicks(width)) root.append(svg("line", { class: "chart-grid", x1: x(at), x2: x(at), y1: 0, y2: height }));
+  if (gauge.warning && gauge.warning > low && gauge.warning < high) {
+    root.append(svg("line", { class: "chart-limit", x1: 0, x2: width, y1: y(gauge.warning), y2: y(gauge.warning) }));
   }
 
   // 中间有缺数据的地方就断开，不连成假的直线
   const runs = [];
   let previous = null;
   points.forEach((p, i) => {
-    const v = p[index + 1];
+    const v = p[index];
     if (v == null) {
       previous = null;
       return;
     }
     if (previous === null || p[0] - previous > step * 2.5) runs.push([]);
-    runs[runs.length - 1].push([x(p[0]), y(v), y(peaks[i][index + 1])]);
+    runs[runs.length - 1].push([x(p[0]), y(v), y(peaks[i][index])]);
     previous = p[0];
   });
   for (const run of runs) {
     const path = (list, which) => list.map((p) => `${p[0].toFixed(1)},${p[which].toFixed(1)}`).join("L");
     const line = path(run, 1);
     const [start, end] = [run[0][0].toFixed(1), run[run.length - 1][0].toFixed(1)];
+    if (gauge.from === 0) root.append(svg("path", { class: "chart-area", d: `M${start},${height}L${line}L${end},${height}Z` }));
     // 平均线上方的浅色是这段时间里的最高值，这样短暂的高峰不会被平均掉
     root.append(
-      svg("path", { class: "chart-area", d: `M${start},${CHART_HEIGHT}L${line}L${end},${CHART_HEIGHT}Z` }),
       svg("path", { class: "chart-peak", d: `M${path(run, 2)}L${path([...run].reverse(), 1)}Z` }),
       svg("path", { class: "chart-line", d: `M${line}` }),
     );
   }
   root.append(
-    svg("rect", { class: "chart-select hidden", y: 0, height: CHART_HEIGHT }),
-    svg("line", { class: "chart-focus hidden", y1: 0, y2: CHART_HEIGHT }),
-    svg("line", { class: "chart-cursor hidden", y1: 0, y2: CHART_HEIGHT }),
+    svg("rect", { class: "chart-select hidden", y: 0, height }),
+    svg("line", { class: "chart-focus hidden", y1: 0, y2: height }),
+    svg("line", { class: "chart-cursor hidden", y1: 0, y2: height }),
     svg("circle", { class: "chart-dot hidden", r: 4 }),
   );
+  // 最新的一点
+  const last = points[points.length - 1];
+  if (shown.range && last[index] != null) root.append(svg("circle", { class: "chart-now", cx: x(last[0]), cy: y(last[index]), r: 3 }));
+  // 数值刻度写在图里，盖在线上面
+  if (known.length) {
+    const spots = [[high, 11], [low, height - 4], ...(height >= 64 ? [[middle, y(middle) + 4]] : [])];
+    for (const [v, at] of spots) {
+      if (v === 0) continue;
+      const text = svg("text", { class: "chart-scale", x: 4, y: at });
+      text.textContent = scaleText(gauge, v);
+      root.append(text);
+    }
+  }
   chart.replaceChildren(root);
   r.scale = { x, y };
 }
@@ -255,10 +330,10 @@ function renderCursor() {
   const point = cursor === null ? null : chartData.points[cursor];
   const picked = drag?.moved ? pickedTimes() : null;
   const focused = focusAt !== null && focusAt >= axisFrom && focusAt <= axisTo;
-  chartRows.forEach(({ chart, scale }, i) => {
+  chartRows.forEach(({ chart, scale, gauge }) => {
     const part = (name) => chart.querySelector(`.chart-${name}`);
     if (!part("cursor")) return;
-    const v = point && point[i + 1];
+    const v = point && point[gauge.series];
     part("cursor").classList.toggle("hidden", !point);
     part("dot").classList.toggle("hidden", v == null);
     part("focus").classList.toggle("hidden", !focused);

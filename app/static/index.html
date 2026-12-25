@@ -50,7 +50,7 @@
     <p id="powerError" class="notice error home-only hidden"></p>
 
     <div class="columns home-only">
-      <section class="panel" aria-labelledby="stateTitle">
+      <section class="panel status-panel" aria-labelledby="stateTitle">
         <div class="panel-head trend-head">
           <h3 id="stateTitle" data-t>Status</h3>
           <div class="trend-tools">
@@ -107,35 +107,57 @@
       </div>
       <form id="settingsForm" novalidate>
         <div class="columns">
-          <section class="panel" aria-labelledby="colorsTitle">
-            <div class="panel-head">
-              <h3 id="colorsTitle" data-t>Colors</h3>
-              <div class="segmented" role="group" aria-label="Theme" data-t-label>
-                <button type="button" data-theme-choice="dark" data-t>Dark</button>
-                <button type="button" data-theme-choice="light" data-t>Light</button>
+          <div class="side">
+            <section class="panel" aria-labelledby="colorsTitle">
+              <div class="panel-head">
+                <h3 id="colorsTitle" data-t>Colors</h3>
+                <div class="segmented" role="group" aria-label="Theme" data-t-label>
+                  <button type="button" data-theme-choice="dark" data-t>Dark</button>
+                  <button type="button" data-theme-choice="light" data-t>Light</button>
+                </div>
               </div>
-            </div>
-            <div id="presets" class="presets" role="group" aria-label="Color presets" data-t-label></div>
-            <div class="color-fields">
-              <div class="color-field">
-                <label for="accentText" data-t>Accent</label>
-                <input id="accentPicker" type="color" aria-label="Pick accent color" data-t-label>
-                <input id="accentText" maxlength="7" autocomplete="off" autocapitalize="off" spellcheck="false">
+              <div id="presets" class="presets" role="group" aria-label="Color presets" data-t-label></div>
+              <div class="color-fields">
+                <div class="color-field">
+                  <label for="accentText" data-t>Accent</label>
+                  <input id="accentPicker" type="color" aria-label="Pick accent color" data-t-label>
+                  <input id="accentText" maxlength="7" autocomplete="off" autocapitalize="off" spellcheck="false">
+                </div>
+                <div class="color-field">
+                  <label for="backgroundText" data-t>Background</label>
+                  <input id="backgroundPicker" type="color" aria-label="Pick background color" data-t-label>
+                  <input id="backgroundText" maxlength="7" autocomplete="off" autocapitalize="off" spellcheck="false">
+                </div>
               </div>
-              <div class="color-field">
-                <label for="backgroundText" data-t>Background</label>
-                <input id="backgroundPicker" type="color" aria-label="Pick background color" data-t-label>
-                <input id="backgroundText" maxlength="7" autocomplete="off" autocapitalize="off" spellcheck="false">
+              <div class="sample" aria-hidden="true">
+                <svg viewBox="0 0 400 60" preserveAspectRatio="none">
+                  <path class="chart-area" d="M0 44 L50 38 L100 46 L150 30 L200 36 L250 12 L300 28 L350 22 L400 30 L400 60 L0 60 Z"/>
+                  <path class="chart-line" d="M0 44 L50 38 L100 46 L150 30 L200 36 L250 12 L300 28 L350 22 L400 30"/>
+                </svg>
+                <div class="gauge-bar"><div class="fill"></div></div>
               </div>
-            </div>
-            <div class="sample" aria-hidden="true">
-              <svg viewBox="0 0 400 60" preserveAspectRatio="none">
-                <path class="chart-area" d="M0 44 L50 38 L100 46 L150 30 L200 36 L250 12 L300 28 L350 22 L400 30 L400 60 L0 60 Z"/>
-                <path class="chart-line" d="M0 44 L50 38 L100 46 L150 30 L200 36 L250 12 L300 28 L350 22 L400 30"/>
-              </svg>
-              <div class="gauge-bar"><div class="fill"></div></div>
-            </div>
-          </section>
+            </section>
+
+            <section class="panel" aria-labelledby="mqttTitle">
+              <div class="panel-head"><h3 id="mqttTitle">MQTT</h3></div>
+              <div class="mqtt-fields">
+                <label><span data-t>Server</span>
+                  <input id="mqttServer" maxlength="255" placeholder="192.168.0.10:1883" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false">
+                </label>
+                <label><span data-t>Topic</span>
+                  <input id="mqttTopic" maxlength="100" autocomplete="off" autocapitalize="off" spellcheck="false">
+                </label>
+                <label><span data-t>Username (optional)</span>
+                  <input id="mqttUsername" maxlength="255" autocomplete="off" autocapitalize="off" spellcheck="false">
+                </label>
+                <label><span data-t>Password (optional)</span>
+                  <input id="mqttPassword" type="password" maxlength="255" autocomplete="new-password">
+                </label>
+              </div>
+              <label class="check"><input id="mqttDiscovery" type="checkbox"> <span data-t>Add to Home Assistant automatically</span></label>
+              <p id="mqttState" class="panel-note mqtt-state" role="status"></p>
+            </section>
+          </div>
 
           <div class="side">
             <section class="panel" aria-labelledby="languageTitle">
@@ -208,6 +230,7 @@
       </form>
       <div id="wifiListActions" class="form-actions">
         <button id="wifiOther" type="button" data-t>Other</button>
+        <button id="wifiScan" type="button">Scan</button>
         <button id="wifiClose" type="button" data-t>Close</button>
       </div>
     </div>
