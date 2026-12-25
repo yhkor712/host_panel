@@ -1,7 +1,6 @@
 services:
   host_panel:
-    build: .
-    image: host_panel:latest
+    image: ghcr.io/yhkor712/host_panel:latest
     container_name: host_panel
     restart: unless-stopped
     # 默认只监听 127.0.0.1:9180，由 Tailscale Serve 提供 HTTPS

@@ -15,17 +15,27 @@
 
 ## 快速开始
 
+镜像已经编译好，支持 arm64、armv7（32 位 Pi OS）和 amd64，Docker 会自动选对的。机器上只需要 `docker-compose.yml` 这一个文件。
+
 ```bash
-cp docker-compose.override.example.yml docker-compose.override.yml   # 按本机情况修改
-docker compose up -d --build
-tailscale serve --bg --https=9443 http://127.0.0.1:9180
+docker login ghcr.io -u yhkor712      # 镜像是私有的，每台机器登录一次
+docker compose up -d
+sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 ```
+
+登录时的密码要填 GitHub 令牌：在 GitHub 的 Settings → Developer settings → Personal access tokens (classic) 建立，只勾选 `read:packages`。
 
 然后在 Tailscale 内打开 `https://<主机名>.<tailnet>.ts.net:9443`。证书只认名字，不能用 IP 打开。
 
+更新到最新版：
+
+```bash
+docker compose pull && docker compose up -d
+```
+
 ## 配置
 
-本机专用配置放在 `docker-compose.override.yml`（已加入 `.gitignore`），`docker compose` 会自动合并。
+都可以不设。要设的话，把 `docker-compose.override.example.yml` 复制成 `docker-compose.override.yml`（已加入 `.gitignore`）再修改，`docker compose` 会自动合并。
 
 | 变量 | 说明 |
 |------|------|
@@ -35,25 +45,6 @@ tailscale serve --bg --https=9443 http://127.0.0.1:9180
 | `ALLOWED_USERS` | 只允许这些 Tailscale 账号，逗号分隔；不设置就不检查 |
 | `DRY_RUN` | 设为 `1` 进入测试模式，按钮不会真的关机或重启 |
 | `LISTEN` | 监听地址，默认 `127.0.0.1:9180` |
-
-## 安装到 Pi Zero
-
-Zero 内存小，不要在上面编译。先在性能较好的机器上编好镜像文件：
-
-```bash
-mkdir -p dist
-docker buildx build --platform linux/arm64  -t host_panel:latest --output type=docker,dest=dist/host_panel-arm64.tar .
-docker buildx build --platform linux/arm/v7 -t host_panel:latest --output type=docker,dest=dist/host_panel-armv7.tar .
-```
-
-在 Zero 上运行 `dpkg --print-architecture`：显示 `arm64` 用第一个文件，`armhf` 用第二个。把镜像文件、`docker-compose.yml` 和 `docker-compose.override.example.yml` 复制到 Zero 的同一个文件夹，然后在那里运行：
-
-```bash
-docker load -i host_panel-arm64.tar
-cp docker-compose.override.example.yml docker-compose.override.yml   # 按 Zero 的情况修改
-docker compose up -d --no-build
-sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
-```
 
 ## WiFi
 
@@ -81,7 +72,10 @@ sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 
 ```bash
 docker run --rm -v "$PWD":/src -w /src golang:1.26-alpine sh -c 'go vet ./app && go test ./app'
+docker build -t ghcr.io/yhkor712/host_panel:latest . && docker compose up -d   # 在本机编译并运行
 ```
+
+上传到 `main` 后，GitHub 会自动测试、编译并更新镜像（见 `.github/workflows/image.yml`）。Pi Zero 内存小，不要在上面编译。
 
 ## API
 
