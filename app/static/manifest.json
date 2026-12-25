@@ -1,0 +1,21 @@
+{
+  "name": "主机面板",
+  "short_name": "主机面板",
+  "icons": [
+    {
+      "src": "/static/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/favicon-32.png",
+      "sizes": "32x32",
+      "type": "image/png"
+    }
+  ],
+  "display": "standalone",
+  "theme_color": "#4f8cff",
+  "background_color": "#0f1117",
+  "start_url": "/"
+}

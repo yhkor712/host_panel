@@ -1,0 +1,31 @@
+services:
+  host_panel:
+    build: .
+    image: host_panel:latest
+    container_name: host_panel
+    restart: unless-stopped
+    # 默认只监听 127.0.0.1:9180，由 Tailscale Serve 提供 HTTPS
+    network_mode: host
+    read_only: true
+    mem_limit: 64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      # Ubuntu 默认的 AppArmor 规则会挡住容器访问宿主机 D-Bus，关机需要它
+      - apparmor=unconfined
+    volumes:
+      - /etc/hostname:/host/hostname:ro
+      - /etc/os-release:/host/os-release:ro
+      # 关机用的 D-Bus，以及“更新后需要重启”的标记；不带入 /run 下面的其他挂载
+      - type: bind
+        source: /run
+        target: /host/run
+        read_only: true
+        bind:
+          recursive: disabled
+    logging:
+      driver: json-file
+      options:
+        max-size: 1m
+        max-file: "1"

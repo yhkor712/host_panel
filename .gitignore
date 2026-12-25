@@ -1,0 +1,5 @@
+.env
+dist/
+
+# Local compose overrides (copy from docker-compose.override.example.yml)
+docker-compose.override.yml

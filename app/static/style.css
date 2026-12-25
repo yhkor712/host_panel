@@ -1,0 +1,393 @@
+/* 配色、字体和按钮与服务导航页（index）保持一致 */
+:root {
+  --bg: #0f1117;
+  --surface: #171a23;
+  --raised: #20242f;
+  --hairline: rgba(232, 234, 237, 0.08);
+  --hairline-strong: rgba(232, 234, 237, 0.16);
+  --card-border: rgba(232, 234, 237, 0.24);
+  --card-border-hover: rgba(232, 234, 237, 0.4);
+  --text: #e8eaed;
+  --text-2: #a3a9b8;
+  --muted: #7a8296;
+  --accent: #4f8cff;
+  --online: #4cc38a;
+  --offline: #e5484d;
+  --warning: #f0a429;
+  --danger-text: #ff7b7f; /* 深色底上的红字，对比度 ≥ 4.5 */
+  --danger-fill: #cc3338; /* 白字按钮底色，对比度 ≥ 4.5 */
+  --danger-fill-hover: #b52b30;
+  --card-shadow: none;
+  --dialog-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei",
+    sans-serif;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fast: 150ms;
+}
+
+[data-theme="light"] {
+  --bg: #f3f4f6;
+  --surface: #ffffff;
+  --raised: #eceff4;
+  --hairline: rgba(17, 24, 39, 0.08);
+  --hairline-strong: rgba(17, 24, 39, 0.16);
+  --card-border: rgba(17, 24, 39, 0.24);
+  --card-border-hover: rgba(17, 24, 39, 0.4);
+  --text: #111827;
+  --text-2: #4b5565;
+  --muted: #6b7487;
+  --accent: #2563eb;
+  --online: #16a34a;
+  --offline: #dc2626;
+  --warning: #b45309;
+  --danger-text: #c81e1e;
+  --danger-fill: #dc2626;
+  --danger-fill-hover: #b91c1c;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --dialog-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.6;
+  line-break: strict;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+.hidden { display: none !important; }
+
+.icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.container {
+  max-width: 720px;
+  margin: 0 auto;
+  padding-inline: max(24px, env(safe-area-inset-left)) max(24px, env(safe-area-inset-right));
+}
+
+header {
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+}
+
+/* iPhone 主屏幕模式：让出时间和电量区域。系统文字固定为白色，所以两种主题都用深色底 */
+header::before {
+  content: "";
+  display: block;
+  height: env(safe-area-inset-top);
+  background: #0f1117;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+}
+
+h1 {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease),
+    border-color var(--fast) var(--ease), color var(--fast) var(--ease),
+    transform var(--fast) var(--ease);
+}
+
+button:hover:not(:disabled) { background: var(--raised); }
+button:active:not(:disabled) { transform: scale(0.97); }
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.icon-btn {
+  width: 36px;
+  padding: 0;
+  color: var(--text-2);
+}
+
+button.danger-text { color: var(--danger-text); }
+
+button.danger {
+  background: var(--danger-fill);
+  border-color: transparent;
+  color: #fff;
+  font-weight: 500;
+}
+
+button.danger:hover:not(:disabled) { background: var(--danger-fill-hover); }
+
+:is(button, a):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+main { padding-block: 24px 48px; }
+
+/* 主机名和在线状态 */
+.host { margin-bottom: 20px; }
+
+.host-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.host h2 {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.host-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  color: var(--text-2);
+}
+
+.host-meta {
+  min-height: 22px;
+  color: var(--text-2);
+}
+
+.status {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+
+.status.online { background: var(--online); }
+.status.offline { background: var(--offline); }
+.status.unknown { background: var(--muted); }
+
+.notice {
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface));
+}
+
+.notice.info {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+.notice.error {
+  border-color: color-mix(in srgb, var(--offline) 45%, transparent);
+  background: color-mix(in srgb, var(--offline) 12%, var(--surface));
+}
+
+/* 四项数据 */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.metrics.stale { opacity: 0.45; }
+
+.metric {
+  --level: var(--accent);
+  padding: 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+}
+
+.metric[data-level="warning"] { --level: var(--warning); }
+.metric[data-level="critical"] { --level: var(--offline); }
+
+.metric-label {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.metric-value {
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.metric-unit {
+  margin-left: 2px;
+  color: var(--text-2);
+  font-size: 16px;
+  font-weight: 400;
+}
+
+.track {
+  height: 8px;
+  margin-block: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--level) 22%, var(--surface));
+}
+
+.fill {
+  width: 0;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--level);
+  transition: width 300ms var(--ease);
+}
+
+.metric-detail {
+  min-height: 20px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* 电源按钮 */
+.power {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.power button {
+  height: 48px;
+  border-color: var(--card-border);
+  border-radius: 12px;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.power-error {
+  margin-top: 8px;
+  color: var(--danger-text);
+  font-size: 13px;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hairline-strong);
+}
+
+.links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.links a:hover { text-decoration: underline; }
+
+/* 确认弹窗 */
+dialog {
+  width: min(400px, calc(100vw - 32px));
+  margin: auto;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--dialog-shadow);
+}
+
+dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+
+.dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+}
+
+dialog h2 {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.dialog-text {
+  color: var(--text-2);
+  white-space: pre-line;
+}
+
+.countdown {
+  font-size: 48px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+@media (max-width: 600px) {
+  .container {
+    padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+  }
+
+  main { padding-block: 16px calc(32px + env(safe-area-inset-bottom)); }
+
+  .metrics,
+  .power { gap: 12px; }
+
+  .form-actions button { flex: 1; }
+}
+
+/* 手机和平板：按钮至少 44px 高，方便点按 */
+@media (max-width: 600px), (pointer: coarse) {
+  button { height: 44px; }
+  button.icon-btn { width: 44px; }
+  .links a { min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}

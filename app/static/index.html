@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#4f8cff">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="主机面板">
+  <title>主机面板</title>
+  <link rel="manifest" href="/static/manifest.json">
+  <link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" sizes="180x180">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <div class="container bar">
+      <h1>主机面板</h1>
+      <button id="themeBtn" type="button" class="icon-btn" title="切换主题" aria-label="切换主题">
+        <svg class="icon" width="16" height="16" id="themeIcon" viewBox="0 0 24 24" aria-hidden="true"></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="host">
+      <div class="host-title">
+        <h2 id="hostName">正在连接…</h2>
+        <span class="host-state"><span id="statusDot" class="status unknown"></span><span id="statusText"></span></span>
+      </div>
+      <p id="hostMeta" class="host-meta"></p>
+    </section>
+
+    <p id="notice" class="notice hidden" role="status"></p>
+    <p id="rebootHint" class="notice hidden">系统更新后需要重启才能生效</p>
+
+    <section id="metrics" class="metrics" aria-label="主机数据"></section>
+
+    <section class="power" aria-label="电源">
+      <button id="rebootBtn" type="button" disabled>
+        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+        重启
+      </button>
+      <button id="poweroffBtn" type="button" class="danger-text" disabled>
+        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+        关机
+      </button>
+    </section>
+    <p id="powerError" class="power-error hidden"></p>
+
+    <nav id="links" class="links hidden" aria-label="其他工具"></nav>
+  </main>
+
+  <dialog id="dialog" aria-labelledby="dialogTitle">
+    <div class="dialog-body">
+      <h2 id="dialogTitle"></h2>
+      <p id="dialogText" class="dialog-text"></p>
+      <p id="countdown" class="countdown hidden" role="timer"></p>
+      <div class="form-actions">
+        <button id="cancelBtn" type="button">取消</button>
+        <button id="confirmBtn" type="button" class="danger"></button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
