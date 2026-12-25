@@ -19,6 +19,9 @@
     <div class="container bar">
       <h1>主机面板</h1>
       <nav id="links" class="links" aria-label="其他工具"></nav>
+      <button id="settingsBtn" type="button" class="icon-btn" title="设置" aria-label="设置">
+        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
       <button id="themeBtn" type="button" class="icon-btn" title="切换主题" aria-label="切换主题">
         <svg class="icon" width="16" height="16" id="themeIcon" viewBox="0 0 24 24" aria-hidden="true"></svg>
       </button>
@@ -26,7 +29,7 @@
   </header>
 
   <main class="container">
-    <section class="host">
+    <section class="host home-only">
       <h2 id="hostName">正在连接…</h2>
       <p class="host-state"><span id="statusDot" class="status unknown"></span><span id="statusText"></span></p>
       <div class="power">
@@ -42,11 +45,11 @@
     </section>
 
     <p id="notice" class="notice hidden" role="status"></p>
-    <p id="rebootHint" class="notice hidden">系统更新后需要重启才能生效</p>
-    <p id="voltageHint" class="notice hidden">供电电压过低，可能自动降速或不稳定。建议换电源或电源线</p>
-    <p id="powerError" class="notice error hidden"></p>
+    <p id="rebootHint" class="notice home-only hidden">系统更新后需要重启才能生效</p>
+    <p id="voltageHint" class="notice home-only hidden">供电电压过低，可能自动降速或不稳定。建议换电源或电源线</p>
+    <p id="powerError" class="notice error home-only hidden"></p>
 
-    <div class="columns">
+    <div class="columns home-only">
       <section class="panel" aria-labelledby="stateTitle">
         <div class="panel-head">
           <h3 id="stateTitle">运行状态</h3>
@@ -73,23 +76,85 @@
         </section>
 
         <section class="panel" aria-labelledby="systemTitle">
-          <div class="panel-head"><h3 id="systemTitle">系统</h3></div>
+          <div class="panel-head">
+            <h3 id="systemTitle">系统</h3>
+            <button id="updateBtn" type="button" disabled>检查更新</button>
+          </div>
           <dl id="system" class="rows"></dl>
         </section>
       </div>
     </div>
+
+    <section id="settings" class="hidden" aria-labelledby="settingsTitle">
+      <div class="settings-head">
+        <h2 id="settingsTitle">设置</h2>
+        <button id="settingsBack" type="button">返回</button>
+      </div>
+      <form id="settingsForm" novalidate>
+        <div class="columns">
+          <section class="panel" aria-labelledby="colorsTitle">
+            <div class="panel-head">
+              <h3 id="colorsTitle">配色</h3>
+              <div class="segmented" role="group" aria-label="要设置的主题">
+                <button type="button" data-theme-choice="dark">深色</button>
+                <button type="button" data-theme-choice="light">浅色</button>
+              </div>
+            </div>
+            <div id="presets" class="presets" role="group" aria-label="预设配色"></div>
+            <div class="color-fields">
+              <div class="color-field">
+                <label for="accentText">主色</label>
+                <input id="accentPicker" type="color" aria-label="选择主色">
+                <input id="accentText" maxlength="7" autocomplete="off" autocapitalize="off" spellcheck="false">
+              </div>
+              <div class="color-field">
+                <label for="backgroundText">背景色</label>
+                <input id="backgroundPicker" type="color" aria-label="选择背景色">
+                <input id="backgroundText" maxlength="7" autocomplete="off" autocapitalize="off" spellcheck="false">
+              </div>
+            </div>
+            <div class="sample" aria-hidden="true">
+              <svg viewBox="0 0 400 60" preserveAspectRatio="none">
+                <path class="chart-area" d="M0 44 L50 38 L100 46 L150 30 L200 36 L250 12 L300 28 L350 22 L400 30 L400 60 L0 60 Z"/>
+                <path class="chart-line" d="M0 44 L50 38 L100 46 L150 30 L200 36 L250 12 L300 28 L350 22 L400 30"/>
+              </svg>
+              <div class="gauge-bar"><div class="fill"></div></div>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="linksTitle">
+            <div class="panel-head"><h3 id="linksTitle">链接</h3></div>
+            <div class="port-fields">
+              <label>Dockge（Docker）端口
+                <input id="dockge_port" type="number" inputmode="numeric" min="1" max="65535" autocomplete="off">
+              </label>
+              <label>Cockpit 端口
+                <input id="cockpit_port" type="number" inputmode="numeric" min="1" max="65535" autocomplete="off">
+              </label>
+            </div>
+            <p class="panel-note">链接显示在页面上方。留空就不显示。</p>
+          </section>
+        </div>
+        <p id="settingsError" class="form-error hidden" role="alert"></p>
+        <div class="form-actions"><button id="settingsSave" type="submit" class="primary" disabled>保存</button></div>
+      </form>
+    </section>
   </main>
 
   <dialog id="dialog" aria-labelledby="dialogTitle">
-    <div class="dialog-body">
+    <form id="powerForm" class="dialog-body">
       <h2 id="dialogTitle"></h2>
       <p id="dialogText" class="dialog-text"></p>
+      <label id="powerPasswordField">面板密码
+        <input id="powerPassword" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false">
+      </label>
+      <p id="powerPasswordError" class="form-error hidden" role="alert"></p>
       <p id="countdown" class="countdown hidden" role="timer"></p>
       <div class="form-actions">
         <button id="cancelBtn" type="button">取消</button>
-        <button id="confirmBtn" type="button" class="danger"></button>
+        <button id="confirmBtn" type="submit" class="danger"></button>
       </div>
-    </div>
+    </form>
   </dialog>
 
   <dialog id="wifiDialog" aria-labelledby="wifiTitle">
@@ -101,10 +166,13 @@
         <label id="wifiNameField">WiFi 名称
           <input id="wifiName" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false">
         </label>
-        <label id="wifiPasswordField"><span id="wifiPasswordLabel">密码</span>
+        <label id="wifiPasswordField"><span id="wifiPasswordLabel">WiFi 密码</span>
           <input id="wifiPassword" type="password" maxlength="63" autocomplete="off" autocapitalize="off" spellcheck="false">
         </label>
-        <label id="wifiShowField" class="check"><input id="wifiShow" type="checkbox"> 显示密码</label>
+        <label id="wifiShowField" class="check"><input id="wifiShow" type="checkbox"> 显示 WiFi 密码</label>
+        <label>面板密码
+          <input id="wifiPanelPassword" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false">
+        </label>
         <p id="wifiError" class="form-error hidden" role="alert"></p>
         <div class="form-actions">
           <button id="wifiBack" type="button">返回</button>
@@ -118,8 +186,11 @@
     </div>
   </dialog>
 
+  <script src="/static/colors.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/gauges.js"></script>
   <script src="/static/network.js"></script>
+  <script src="/static/update.js"></script>
+  <script src="/static/settings.js"></script>
 </body>
 </html>

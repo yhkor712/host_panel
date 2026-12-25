@@ -9,6 +9,9 @@ services:
       # 哪些网段可以直接打开面板，用逗号分隔，例如 "192.168.0.0/24,100.64.0.0/10"
       # 留空就只有本机能打开，要另外用 Tailscale Serve 之类的转发
       ALLOWED_NETWORKS: ""
+      # 关机、重启、换 WiFi 和更新时要输入的密码，至少 6 个字符。留空就只能看状态
+      # 密码里有 $ 的话要写成 $$
+      PANEL_PASSWORD: ""
     read_only: true
     mem_limit: 64m
     cap_drop:
@@ -18,6 +21,8 @@ services:
       # Ubuntu 默认的 AppArmor 规则会挡住容器访问宿主机 D-Bus，关机需要它
       - apparmor=unconfined
     volumes:
+      # 设置页面里改的配色和端口
+      - ./data:/data
       - /etc/hostname:/host/hostname:ro
       - /etc/os-release:/host/os-release:ro
       # 关机用的 D-Bus，以及“更新后需要重启”的标记；不带入 /run 下面的其他挂载

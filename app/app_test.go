@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,10 +33,11 @@ func (f *fakePower) Do(action string) error {
 
 type fakeWiFi struct {
 	connected []WiFiRequest
+	switching *WiFiSwitch
 	err       error
 }
 
-func (f *fakeWiFi) State() WiFiState { return WiFiState{Available: true} }
+func (f *fakeWiFi) State() WiFiState { return WiFiState{Available: true, Switching: f.switching} }
 func (f *fakeWiFi) Scan() error      { return f.err }
 func (f *fakeWiFi) Confirm() error   { return f.err }
 func (f *fakeWiFi) Connect(r WiFiRequest) error {
@@ -41,9 +45,23 @@ func (f *fakeWiFi) Connect(r WiFiRequest) error {
 	return f.err
 }
 
+type fakeUpdate struct{ checks, forced, started int }
+
+func (f *fakeUpdate) State() UpdateState { return UpdateState{} }
+func (f *fakeUpdate) Check(_ context.Context, force bool) UpdateState {
+	f.checks++
+	if force {
+		f.forced++
+	}
+	return UpdateState{Latest: "9.0.0", Available: true}
+}
+func (f *fakeUpdate) Start() error { f.started++; return nil }
+
+const testPassword = "test-pass"
+
 func request(t *testing.T, cfg Config, power Power, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: power, wifi: &fakeWiFi{}}
+	s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: power, wifi: &fakeWiFi{}, update: &fakeUpdate{}, settings: &settingsStore{}}
 	r := httptest.NewRequest(method, "https://panel.test"+path, strings.NewReader(body))
 	r.RemoteAddr = "127.0.0.1:1234" // 和 Tailscale Serve 转发进来时一样
 	for k, v := range headers {
@@ -69,12 +87,12 @@ func TestPowerRequests(t *testing.T) {
 		code               int
 		done               string
 	}{
-		{"关机", "POST", `{"action":"poweroff"}`, map[string]string{"Content-Type": json, "Sec-Fetch-Site": "same-origin"}, 202, "poweroff"},
-		{"重启", "POST", `{"action":"reboot"}`, map[string]string{"Content-Type": json}, 202, "reboot"},
-		{"其他网站", "POST", `{"action":"poweroff"}`, map[string]string{"Content-Type": json, "Sec-Fetch-Site": "cross-site"}, 403, ""},
-		{"同主机的其他端口", "POST", `{"action":"poweroff"}`, map[string]string{"Content-Type": json, "Sec-Fetch-Site": "same-site"}, 403, ""},
-		{"旧浏览器的跨站请求", "POST", `{"action":"poweroff"}`, map[string]string{"Content-Type": json, "Origin": "https://evil.test"}, 403, ""},
-		{"表单提交", "POST", `{"action":"poweroff"}`, map[string]string{"Content-Type": "text/plain"}, 415, ""},
+		{"关机", "POST", `{"action":"poweroff","panel_password":"test-pass"}`, map[string]string{"Content-Type": json, "Sec-Fetch-Site": "same-origin"}, 202, "poweroff"},
+		{"重启", "POST", `{"action":"reboot","panel_password":"test-pass"}`, map[string]string{"Content-Type": json}, 202, "reboot"},
+		{"其他网站", "POST", `{"action":"poweroff","panel_password":"test-pass"}`, map[string]string{"Content-Type": json, "Sec-Fetch-Site": "cross-site"}, 403, ""},
+		{"同主机的其他端口", "POST", `{"action":"poweroff","panel_password":"test-pass"}`, map[string]string{"Content-Type": json, "Sec-Fetch-Site": "same-site"}, 403, ""},
+		{"旧浏览器的跨站请求", "POST", `{"action":"poweroff","panel_password":"test-pass"}`, map[string]string{"Content-Type": json, "Origin": "https://evil.test"}, 403, ""},
+		{"表单提交", "POST", `{"action":"poweroff","panel_password":"test-pass"}`, map[string]string{"Content-Type": "text/plain"}, 415, ""},
 		{"未知动作", "POST", `{"action":"halt"}`, map[string]string{"Content-Type": json}, 400, ""},
 		{"空内容", "POST", ``, map[string]string{"Content-Type": json}, 400, ""},
 		{"用 GET", "GET", ``, nil, 405, ""},
@@ -82,7 +100,7 @@ func TestPowerRequests(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			power := &fakePower{}
-			w := request(t, Config{}, power, c.method, "/api/power", c.body, c.headers)
+			w := request(t, Config{Password: testPassword}, power, c.method, "/api/power", c.body, c.headers)
 			if w.Code != c.code {
 				t.Errorf("状态码 %d，应为 %d：%s", w.Code, c.code, w.Body)
 			}
@@ -94,10 +112,78 @@ func TestPowerRequests(t *testing.T) {
 }
 
 func TestPowerFailureIsReported(t *testing.T) {
-	w := request(t, Config{}, &fakePower{err: errors.New("没有权限")}, "POST", "/api/power",
-		`{"action":"reboot"}`, map[string]string{"Content-Type": "application/json"})
+	w := request(t, Config{Password: testPassword}, &fakePower{err: errors.New("没有权限")}, "POST", "/api/power",
+		`{"action":"reboot","panel_password":"test-pass"}`, map[string]string{"Content-Type": "application/json"})
 	if w.Code != 500 || !strings.Contains(w.Body.String(), "没有权限") {
 		t.Errorf("得到 %d %s", w.Code, w.Body)
+	}
+}
+
+func TestPassword(t *testing.T) {
+	json := map[string]string{"Content-Type": "application/json"}
+	bodies := map[string]string{
+		"/api/power":          `{"action":"poweroff","panel_password":%q}`,
+		"/api/wifi/connect":   `{"ssid":"home","password":"12345678","panel_password":%q}`,
+		"/api/check-password": `{"panel_password":%q}`,
+	}
+	for path, body := range bodies {
+		for _, c := range []struct {
+			set, got string
+			code     int
+		}{
+			{testPassword, testPassword, 202}, {testPassword, "", 403}, {testPassword, "Test-pass", 403},
+			{testPassword, "test-pass ", 403}, {"密码密码密码", "密码密码密码", 202},
+			{"", "", 403}, {"", testPassword, 403}, // 没有设置密码时一律不行
+		} {
+			power, wifi := &fakePower{}, &fakeWiFi{}
+			s := &server{cfg: Config{Password: c.set}, monitor: newMonitor(t.TempDir()), history: &History{}, power: power, wifi: wifi, update: &fakeUpdate{}, settings: &settingsStore{}}
+			r := httptest.NewRequest("POST", "https://panel.test"+path, strings.NewReader(fmt.Sprintf(body, c.got)))
+			r.RemoteAddr = "127.0.0.1:1234"
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			s.routes().ServeHTTP(w, r)
+			if w.Code != c.code {
+				t.Errorf("%s 设为 %q，输入 %q：%d，应为 %d", path, c.set, c.got, w.Code, c.code)
+			}
+			if c.code != 202 && len(power.done)+len(wifi.connected) > 0 {
+				t.Errorf("%s 密码不对却执行了", path)
+			}
+		}
+	}
+	// 没有带密码的旧页面
+	if w := request(t, Config{Password: testPassword}, &fakePower{}, "POST", "/api/power", `{"action":"reboot"}`, json); w.Code != 403 {
+		t.Errorf("没有带密码：%d", w.Code)
+	}
+	// 只看状态不用密码
+	if w := request(t, Config{Password: testPassword}, &fakePower{}, "GET", "/api/info", "", nil); w.Code != 200 || strings.Contains(w.Body.String(), testPassword) {
+		t.Errorf("查看信息：%d %s", w.Code, w.Body)
+	}
+}
+
+func TestPasswordLock(t *testing.T) {
+	var g passwordGuard
+	now := time.Now()
+	try := func(from, got string, want error) {
+		t.Helper()
+		if err := g.check(testPassword, got, from, now); err != want {
+			t.Errorf("%s 输入 %q：%v，应为 %v", from, got, err, want)
+		}
+	}
+	for range maxWrongPasswords - 1 {
+		try("a", "x", errWrongPassword)
+	}
+	try("a", testPassword, nil) // 输对后重新计算
+	for range maxWrongPasswords {
+		try("a", "x", errWrongPassword)
+	}
+	try("a", testPassword, errTooManyPasswords)
+	try("b", testPassword, nil) // 不影响其他人
+	now = now.Add(passwordLockTime - time.Second)
+	try("a", testPassword, errTooManyPasswords)
+	now = now.Add(time.Second)
+	try("a", testPassword, nil)
+	if len(g.wrong) != 0 {
+		t.Errorf("没有清掉旧记录：%v", g.wrong)
 	}
 }
 
@@ -121,6 +207,7 @@ func TestAllowedNetworks(t *testing.T) {
 		return map[string]string{
 			"ALLOWED_NETWORKS": "192.168.0.80/24, 100.64.0.0/10,10.1.2.3,fd7a:115c:a1e0::/48",
 			"ALLOWED_USERS":    "me@example.com",
+			"PANEL_PASSWORD":   testPassword,
 		}[k]
 	})
 	if err != nil {
@@ -155,7 +242,7 @@ func TestAllowedNetworks(t *testing.T) {
 		if code == 200 {
 			code = 202
 		}
-		w := request(t, cfg, power, "POST", "/api/power", `{"action":"poweroff"}`, headers)
+		w := request(t, cfg, power, "POST", "/api/power", `{"action":"poweroff","panel_password":"test-pass"}`, headers)
 		if w.Code != code || (len(power.done) > 0) != (c.code == 200) {
 			t.Errorf("%s 关机：%d %v，应为 %d", c.name, w.Code, power.done, code)
 		}
@@ -221,6 +308,15 @@ func TestConfig(t *testing.T) {
 	} {
 		if _, err := load(bad); err == nil {
 			t.Errorf("%v 应该报错", bad)
+		}
+	}
+}
+
+func TestPasswordConfig(t *testing.T) {
+	for password, ok := range map[string]bool{"": true, "123456": true, "密码密码密码": true, "12345": false, " 123456": false, "123456 ": false} {
+		cfg, err := loadConfig(func(k string) string { return map[string]string{"PANEL_PASSWORD": password}[k] })
+		if (err == nil) != ok || ok && cfg.Password != password {
+			t.Errorf("%q 得到 %v", password, err)
 		}
 	}
 }
@@ -384,10 +480,10 @@ func TestHistory(t *testing.T) {
 }
 
 func TestWiFiRequests(t *testing.T) {
-	const good = `{"ssid":"home","password":"12345678"}`
+	const good = `{"ssid":"home","password":"12345678","panel_password":"test-pass"}`
 	json := map[string]string{"Content-Type": "application/json"}
 	do := func(cfg Config, wifi *fakeWiFi, path, body string, headers map[string]string) *httptest.ResponseRecorder {
-		s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: &fakePower{}, wifi: wifi}
+		s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: &fakePower{}, wifi: wifi, update: &fakeUpdate{}, settings: &settingsStore{}}
 		r := httptest.NewRequest("POST", "https://panel.test"+path, strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:1234"
 		for k, v := range headers {
@@ -398,24 +494,24 @@ func TestWiFiRequests(t *testing.T) {
 		return w
 	}
 	wifi := &fakeWiFi{}
-	if w := do(Config{}, wifi, "/api/wifi/connect", good, json); w.Code != 202 || len(wifi.connected) != 1 || wifi.connected[0].SSID != "home" {
+	if w := do(Config{Password: testPassword}, wifi, "/api/wifi/connect", good, json); w.Code != 202 || len(wifi.connected) != 1 || wifi.connected[0].SSID != "home" {
 		t.Errorf("得到 %d %+v", w.Code, wifi.connected)
 	}
 	wifi = &fakeWiFi{}
 	crossSite := map[string]string{"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"}
 	for _, path := range []string{"/api/wifi/connect", "/api/wifi/scan", "/api/wifi/confirm"} {
-		if w := do(Config{}, wifi, path, good, crossSite); w.Code != 403 {
+		if w := do(Config{Password: testPassword}, wifi, path, good, crossSite); w.Code != 403 {
 			t.Errorf("跨站请求 %s 得到 %d", path, w.Code)
 		}
 	}
-	if w := do(Config{DryRun: true}, wifi, "/api/wifi/connect", good, json); w.Code != 409 {
+	if w := do(Config{Password: testPassword, DryRun: true}, wifi, "/api/wifi/connect", good, json); w.Code != 409 {
 		t.Errorf("测试模式得到 %d", w.Code)
 	}
 	if len(wifi.connected) != 0 {
 		t.Error("不应该切换 WiFi")
 	}
 	for err, code := range map[error]int{errBusy: 409, errNotManaged: 409, inputError{"x"}: 400, errors.New("x"): 500} {
-		if w := do(Config{}, &fakeWiFi{err: err}, "/api/wifi/connect", good, json); w.Code != code {
+		if w := do(Config{Password: testPassword}, &fakeWiFi{err: err}, "/api/wifi/connect", good, json); w.Code != code {
 			t.Errorf("%v 得到 %d，应为 %d", err, w.Code, code)
 		}
 	}
@@ -502,5 +598,221 @@ func TestWPAText(t *testing.T) {
 	}
 	if s := a.netplanSetting(nil); s != `network.wifis.wlan0={"access-points":{"a.b=\"c":null}}` {
 		t.Errorf("得到 %s", s)
+	}
+}
+
+func TestUpdateRequests(t *testing.T) {
+	const good = `{"panel_password":"test-pass"}`
+	for _, c := range []struct {
+		name, method, path, body string
+		cfg                      Config
+		wifi                     *fakeWiFi
+		site                     string
+		code, started            int
+	}{
+		{"更新", "POST", "/api/update", good, Config{Password: testPassword}, &fakeWiFi{}, "same-origin", 202, 1},
+		{"密码不对", "POST", "/api/update", `{"panel_password":"x"}`, Config{Password: testPassword}, &fakeWiFi{}, "", 403, 0},
+		{"没有设置密码", "POST", "/api/update", `{"panel_password":""}`, Config{}, &fakeWiFi{}, "", 403, 0},
+		{"其他网站", "POST", "/api/update", good, Config{Password: testPassword}, &fakeWiFi{}, "cross-site", 403, 0},
+		{"测试模式", "POST", "/api/update", good, Config{Password: testPassword, DryRun: true}, &fakeWiFi{}, "", 409, 0},
+		{"正在换 WiFi", "POST", "/api/update", good, Config{Password: testPassword}, &fakeWiFi{switching: &WiFiSwitch{}}, "", 409, 0},
+		{"检查不用密码", "POST", "/api/update/check", "", Config{}, &fakeWiFi{}, "", 200, 0},
+		{"查看", "GET", "/api/update", "", Config{}, &fakeWiFi{}, "", 200, 0},
+	} {
+		update := &fakeUpdate{}
+		s := &server{cfg: c.cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: &fakePower{}, wifi: c.wifi, update: update, settings: &settingsStore{}}
+		r := httptest.NewRequest(c.method, "https://panel.test"+c.path, strings.NewReader(c.body))
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Sec-Fetch-Site", c.site)
+		w := httptest.NewRecorder()
+		s.routes().ServeHTTP(w, r)
+		if w.Code != c.code || update.started != c.started {
+			t.Errorf("%s：%d，开始了 %d 次", c.name, w.Code, update.started)
+		}
+	}
+	if w := request(t, Config{}, &fakePower{}, "GET", "/api/status", "", nil); !strings.Contains(w.Body.String(), `"version":"`+version+`"`) {
+		t.Errorf("状态里没有版本号：%s", w.Body)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	if _, ok := versionNumbers(version); !ok {
+		t.Errorf("VERSION 应为 1.2.3 这种格式，现在是 %q", version)
+	}
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"1.0.1", "1.0.0", true}, {"1.10.0", "1.9.9", true}, {"2.0.0", "1.99.99", true}, {"1.0.0", "1.0.0", false},
+		{"1.0.0", "1.0.1", false}, {"", "1.0.0", false}, {"1.0", "0.9.0", false}, {"1.0.x", "1.0.0", false}, {"1.0.-1", "0.0.0", false},
+	} {
+		if newer(c.a, c.b) != c.want {
+			t.Errorf("%q 比 %q 新：应为 %v", c.a, c.b, c.want)
+		}
+	}
+}
+
+func TestUpdater(t *testing.T) {
+	dir := t.TempDir()
+	const id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	image, labels := "ghcr.io/me/panel:latest", map[string]string{
+		"com.docker.compose.project": "panel", "com.docker.compose.service": "host_panel",
+		"com.docker.compose.project.working_dir":      "/srv/my panel",
+		"com.docker.compose.project.config_files":     "/srv/my panel/a.yml,/srv/my panel/b.yml",
+		"com.docker.compose.project.environment_file": "/srv/my panel/.env",
+	}
+	docker, err := net.Listen("unix", filepath.Join(dir, "docker.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go http.Serve(docker, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/containers/"+id+"/json" {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"Config": map[string]any{"Image": image, "Labels": labels}})
+	}))
+	defer docker.Close()
+
+	latest, fetched := "99.0.0", 0
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/token" && r.URL.Query().Get("scope") == "repository:me/panel:pull":
+			writeJSON(w, 200, map[string]string{"token": "abc"})
+		case r.URL.Path == "/v2/me/panel/manifests/latest" && r.Header.Get("Authorization") == "Bearer abc":
+			fetched++
+			writeJSON(w, 200, map[string]any{"annotations": map[string]string{"org.opencontainers.image.version": latest}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer registry.Close()
+
+	mounts := filepath.Join(dir, "mountinfo")
+	os.WriteFile(mounts, []byte("1 2 8:2 /var/lib/docker/containers/"+id+"/resolv.conf /etc/resolv.conf ro - ext4 /dev/sda2 rw\n"), 0o644)
+	var ran []string
+	fail := map[string]error{}
+	done := make(chan bool, 10)
+	create := func() *Updater {
+		u := newUpdater(filepath.Join(dir, "docker.sock"), "")
+		u.mountInfo, u.registry = mounts, registry.URL
+		u.compose = func(_ context.Context, last bool, args []string) error {
+			ran = append(ran, strings.Join(args, "|"))
+			step := args[len(args)-2]
+			if last {
+				step = "up"
+			}
+			if last || fail[step] != nil {
+				defer func() { done <- true }()
+			}
+			return fail[step]
+		}
+		return u
+	}
+	ctx := context.Background()
+
+	u := create()
+	if s := u.Check(ctx, false); !s.Available || s.Latest != "99.0.0" || s.Error != "" {
+		t.Errorf("有新版本时 %+v", s)
+	}
+	u.Check(ctx, false)
+	u.Check(ctx, true)
+	if fetched != 1 {
+		t.Errorf("短时间内查了 %d 次", fetched)
+	}
+	latest = version
+	if s := create().Check(ctx, false); s.Available || s.Latest != version {
+		t.Errorf("已是最新时 %+v", s)
+	}
+	latest = ""
+	if s := create().Check(ctx, false); s.Available || s.Error == "" {
+		t.Errorf("没有版本号时 %+v", s)
+	}
+	image = "host_panel:dev"
+	if s := create().Check(ctx, false); s.Error != errOtherImage.Error() {
+		t.Errorf("本机编译的镜像 %+v", s)
+	}
+
+	finished := func(u *Updater) UpdateState {
+		<-done
+		for range 100 {
+			if s := u.State(); !s.Running {
+				return s
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("一直没有结束")
+		return UpdateState{}
+	}
+	const base = "compose|--project-name|panel|--project-directory|/srv/my panel|--file|/srv/my panel/a.yml|--file|/srv/my panel/b.yml|--env-file|/srv/my panel/.env|"
+	u = create()
+	if err := u.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if s := finished(u); !strings.Contains(s.Error, "一样") || strings.Join(ran, "\n") != base+"pull|host_panel\n"+base+"up|--detach|host_panel" {
+		t.Errorf("得到 %+v，执行了\n%s", s, strings.Join(ran, "\n"))
+	}
+	ran, fail["pull"] = nil, errors.New("x")
+	u = create()
+	u.Start()
+	if s := finished(u); !strings.Contains(s.Error, "没有下载成功") || len(ran) != 1 {
+		t.Errorf("下载失败时 %+v %v", s, ran)
+	}
+	u.state.Running = true
+	if err := u.Start(); err != errUpdating {
+		t.Errorf("重复更新：%v", err)
+	}
+	labels = nil
+	if err := create().Start(); err != errNotCompose {
+		t.Errorf("不是 compose 启动的：%v", err)
+	}
+	os.WriteFile(mounts, nil, 0o644)
+	if err := create().Start(); err != errNotCompose {
+		t.Errorf("不在容器里：%v", err)
+	}
+}
+
+func TestSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	send := func(store *settingsStore, body, site string) int {
+		s := &server{monitor: newMonitor(t.TempDir()), history: &History{}, power: &fakePower{}, wifi: &fakeWiFi{}, update: &fakeUpdate{}, settings: store}
+		r := httptest.NewRequest("POST", "https://panel.test/api/settings", strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Sec-Fetch-Site", site)
+		w := httptest.NewRecorder()
+		s.routes().ServeHTTP(w, r)
+		return w.Code
+	}
+	const good = `{"dockge_port":5002,"cockpit_port":0,"colors":{"dark":{"accent":"#33aa77","background":""},"light":{"accent":"","background":"#f0f0f0"}}}`
+	store := openSettings(path)
+	if code := send(store, good, "same-origin"); code != 202 {
+		t.Fatalf("保存得到 %d", code)
+	}
+	for _, bad := range []string{
+		`{"dockge_port":70000}`, `{"cockpit_port":-1}`, `{"dockge_port":"5001"}`,
+		`{"colors":{"dark":{"accent":"red"}}}`, `{"colors":{"light":{"background":"#fff;}"}}}`,
+	} {
+		if code := send(store, bad, "same-origin"); code != 400 {
+			t.Errorf("%s 得到 %d", bad, code)
+		}
+	}
+	if code := send(store, `{}`, "cross-site"); code != 403 {
+		t.Errorf("跨站得到 %d", code)
+	}
+	// 重新启动后还在，而且没有被上面的错误内容改掉
+	saved := openSettings(path).get()
+	if saved.DockgePort == nil || *saved.DockgePort != 5002 || *saved.CockpitPort != 0 || saved.Colors.Dark.Accent != "#33aa77" || saved.Colors.Light.Background != "#f0f0f0" {
+		t.Errorf("读回来是 %+v", saved)
+	}
+	// 没有挂载 /data 时说明原因，并保留原来的设置
+	missing := openSettings(filepath.Join(t.TempDir(), "none", "settings.json"))
+	if err := missing.save(saved); err != errCannotSave || missing.get().DockgePort != nil {
+		t.Errorf("不能保存时得到 %v %+v", err, missing.get())
+	}
+	os.WriteFile(path, []byte(`{"dockge_port":`), 0o644)
+	if broken := openSettings(path).get(); broken.DockgePort != nil {
+		t.Errorf("文件坏掉时得到 %+v", broken)
 	}
 }

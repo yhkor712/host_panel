@@ -2,5 +2,6 @@
 .gitignore
 .env
 dist
+data
 README.md
 docker-compose*.yml

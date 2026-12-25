@@ -14,6 +14,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
 FROM scratch
 
 COPY --from=builder /host_panel /host_panel
+# 检查更新要用 HTTPS 连 ghcr.io
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
 EXPOSE 9180
 

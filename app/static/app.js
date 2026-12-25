@@ -20,15 +20,23 @@ const ACTIONS = {
   poweroff: { name: "关机", verb: "关闭", button: $("poweroffBtn") },
 };
 
-let info = { links: [], stop_note: "", dry_run: false, power_errors: {} };
+let info = {
+  links: [],
+  stop_note: "",
+  dry_run: false,
+  password_set: false,
+  power_errors: {},
+  settings: { dockge_port: null, cockpit_port: null, colors },
+};
 let infoLoaded = false;
 let status = null;
 let failures = 0;
 let pollTimer = null;
 let refreshing = false;
 let noticeTimer = null;
-let countdown = null; // { action, deadline, timer }
-const onRefresh = []; // 每次刷新后执行，由 gauges.js 和 network.js 加入；返回 Promise 的会等它完成
+let asking = null; // 弹窗正在等密码：{ onPassword }
+let countdown = null; // { action, password, deadline, timer }
+const onRefresh = []; // 每次刷新后执行，由其他文件加入；返回 Promise 的会等它完成
 let sent = null; // 已发出的关机 / 重启：{ action, at, uptime, wentOffline }
 
 /* ---------- 主题 ---------- */
@@ -39,13 +47,53 @@ function applyTheme(theme) {
   const label = theme === "light" ? "切换到深色" : "切换到浅色";
   $("themeBtn").title = label;
   $("themeBtn").setAttribute("aria-label", label);
+  applyColors();
+  document.dispatchEvent(new Event("themechange"));
 }
 
-$("themeBtn").addEventListener("click", () => {
-  const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
-  localStorage.setItem("theme", next);
-  applyTheme(next);
-});
+function chooseTheme(theme) {
+  localStorage.setItem("theme", theme);
+  applyTheme(theme);
+}
+
+$("themeBtn").addEventListener("click", () =>
+  chooseTheme(document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light"),
+);
+
+/* ---------- 链接 ---------- */
+
+// 端口可以在设置页面改。没有改过就用 LINKS 里的网址
+const SERVICES = [
+  { key: "dockge_port", name: "Dockge" },
+  { key: "cockpit_port", name: "Cockpit" },
+];
+
+const envLink = (name) => info.links.find((link) => link.name.toLowerCase() === name.toLowerCase());
+
+function servicePort(key) {
+  const saved = info.settings[key];
+  if (saved != null) return saved;
+  const link = envLink(SERVICES.find((service) => service.key === key).name);
+  if (!link) return 0;
+  const { port, protocol } = new URL(link.url);
+  return Number(port) || (protocol === "https:" ? 443 : 80);
+}
+
+function serviceURL({ key, name }) {
+  const link = envLink(name);
+  // LINKS 里有这个服务时只换端口；没有的话，用打开这个页面的地址。Cockpit 自己有 HTTPS
+  const base = link?.url ?? `${name === "Cockpit" ? "https:" : location.protocol}//${location.hostname}`;
+  if (info.settings[key] == null) return base;
+  const url = new URL(base);
+  url.port = servicePort(key);
+  return url.href;
+}
+
+function pageLinks() {
+  const others = info.links.filter(({ name }) => !SERVICES.some((s) => s.name.toLowerCase() === name.toLowerCase()));
+  const services = SERVICES.filter(({ key }) => servicePort(key) > 0);
+  return [...services.map((service) => ({ name: service.name, url: serviceURL(service) })), ...others];
+}
 
 /* ---------- 显示 ---------- */
 
@@ -80,7 +128,7 @@ function fillRows(list, rows) {
         const dd = document.createElement("dd");
         dt.textContent = name;
         dd.textContent = value;
-        if (notes.length > 0) {
+        if (notes.some(Boolean)) {
           const line = document.createElement("span");
           line.className = "row-notes";
           for (const text of notes.filter(Boolean)) {
@@ -114,6 +162,7 @@ function renderSystem() {
     ["内核", hw.kernel],
     ["已开机", status.uptime_seconds == null ? "" : uptimeText(status.uptime_seconds)],
     ["供电", status.low_voltage == null ? "" : status.low_voltage ? "电压过低" : "正常"],
+    ["面板版本", [status.version, updateText()].filter(Boolean).join("，"), [update?.error]],
   ]);
 }
 
@@ -137,7 +186,7 @@ function render() {
   $("voltageHint").classList.toggle("hidden", !status?.low_voltage);
 
   for (const [action, { button }] of Object.entries(ACTIONS)) {
-    button.disabled = !online || !infoLoaded || sent !== null || action in info.power_errors;
+    button.disabled = !online || !infoLoaded || !info.password_set || sent !== null || action in info.power_errors;
   }
 }
 
@@ -150,12 +199,16 @@ function showNotice(text, kind = "info", done = false) {
 }
 
 function renderInfo() {
-  const errors = Object.entries(info.power_errors);
-  $("powerError").textContent = errors.map(([a, e]) => `不能${ACTIONS[a].name}：${e}`).join("；");
+  const errors = Object.entries(info.power_errors).map(([a, e]) => `不能${ACTIONS[a].name}：${e}`);
+  if (!info.password_set) {
+    errors.unshift("还没有设置面板密码，所以不能关机、重启、换 WiFi 和更新。请设置 PANEL_PASSWORD，再重新启动面板");
+  }
+  $("wifiBtn").disabled = !info.password_set;
+  $("powerError").textContent = errors.join("；");
   $("powerError").classList.toggle("hidden", errors.length === 0);
 
   $("links").replaceChildren(
-    ...info.links.map(({ name, url }) => {
+    ...pageLinks().map(({ name, url }) => {
       const a = document.createElement("a");
       a.href = url;
       a.target = "_blank";
@@ -164,6 +217,9 @@ function renderInfo() {
       return a;
     }),
   );
+  localStorage.setItem("colors", JSON.stringify(info.settings.colors));
+  if (!settingsOpen()) showColors(info.settings.colors);
+  else if (!settingsChanged) fillSettings();
   if (info.dry_run && !$("notice").textContent) showNotice("测试模式：不会真的关机或重启");
 }
 
@@ -197,7 +253,13 @@ async function loadStatus() {
       infoLoaded = true;
       renderInfo();
     }
-    status = await getJSON("/api/status");
+    const next = await getJSON("/api/status");
+    if (status && next.version !== status.version && !document.querySelector("dialog[open]") && !wifiSwitch) {
+      sessionStorage.setItem("updated", next.version); // 重新加载后再提示
+      location.reload();
+    }
+    if (status && next.started !== status.started) infoLoaded = false; // 设置可能改过，下次重新读
+    status = next;
     failures = 0;
   } catch {
     failures += 1;
@@ -247,26 +309,81 @@ function askPower(action) {
   if (info.stop_note) lines.push(`会停止：${info.stop_note}。`);
   lines.push(action === "poweroff" ? "关机后要到机器旁边才能重新开机。" : "重启期间这些服务和本页面会暂时打不开。");
 
-  $("dialogTitle").textContent = `${verb} ${status.host}？`;
-  $("dialogText").textContent = lines.join("\n");
-  $("dialogText").classList.remove("hidden");
-  $("countdown").classList.add("hidden");
-  $("confirmBtn").textContent = name;
-  $("confirmBtn").classList.remove("hidden");
-  $("confirmBtn").onclick = () => startCountdown(action);
-  $("dialog").showModal();
-  $("cancelBtn").focus();
+  askPassword({
+    title: `${verb} ${status.host}？`,
+    text: lines.join("\n"),
+    button: name,
+    kind: "danger",
+    onPassword: (password) => startCountdown(action, password),
+  });
 }
 
-function startCountdown(action) {
+function askPassword({ title, text, button, kind, onPassword }) {
+  $("dialogTitle").textContent = title;
+  $("dialogText").textContent = text;
+  $("dialogText").classList.remove("hidden");
+  $("countdown").classList.add("hidden");
+  $("confirmBtn").textContent = button;
+  $("confirmBtn").className = kind;
+  $("confirmBtn").disabled = false;
+  $("powerPassword").value = "";
+  $("powerPasswordField").classList.remove("hidden");
+  showPasswordError("");
+  asking = { onPassword };
+  $("dialog").showModal();
+  $("powerPassword").focus();
+}
+
+function showPasswordError(text) {
+  $("powerPasswordError").textContent = text;
+  $("powerPasswordError").classList.toggle("hidden", !text);
+}
+
+// 先检查密码再继续，免得倒数完才知道输错
+async function submitPassword(event) {
+  event.preventDefault();
+  const current = asking;
+  const password = $("powerPassword").value;
+  if (!current || $("confirmBtn").disabled) return;
+  if (!password) {
+    showPasswordError("请输入面板密码");
+    return;
+  }
+  $("confirmBtn").disabled = true;
+  showPasswordError("");
+  let problem = "";
+  try {
+    await getJSON("/api/check-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ panel_password: password }),
+    });
+  } catch (err) {
+    problem = err instanceof TypeError || err.name === "TimeoutError" ? "连不上主机，请稍后再试" : err.message;
+  }
+  if (asking !== current) return; // 等待时已经取消
+  $("confirmBtn").disabled = false;
+  if (document.hidden) return; // 页面在后台时不能开始倒数，回来再按一次
+  if (problem) {
+    showPasswordError(problem);
+    $("powerPassword").select();
+    return;
+  }
+  current.onPassword(password);
+}
+
+function startCountdown(action, password) {
   if (countdown) return;
+  asking = null;
+  $("powerPassword").value = "";
+  $("powerPasswordField").classList.add("hidden");
   $("dialogTitle").textContent = `即将${ACTIONS[action].verb} ${status.host}`;
   $("dialogText").textContent = "倒数结束前都可以取消，切到其他应用也会取消。";
   $("confirmBtn").classList.add("hidden");
   $("countdown").classList.remove("hidden");
   $("countdown").textContent = COUNTDOWN_S;
   $("cancelBtn").focus();
-  countdown = { action, deadline: Date.now() + COUNTDOWN_S * 1000, timer: setInterval(tick, 200) };
+  countdown = { action, password, deadline: Date.now() + COUNTDOWN_S * 1000, timer: setInterval(tick, 200) };
 }
 
 function tick() {
@@ -279,10 +396,10 @@ function tick() {
   }
   $("countdown").textContent = Math.max(Math.ceil(left / 1000), 0);
   if (left <= 0) {
-    const { action } = countdown;
+    const { action, password } = countdown;
     stopCountdown();
     $("dialog").close();
-    sendPower(action);
+    sendPower(action, password);
   }
 }
 
@@ -294,11 +411,17 @@ function stopCountdown() {
 function cancelPower(reason) {
   const wasCounting = countdown !== null;
   stopCountdown();
-  if ($("dialog").open) $("dialog").close();
+  closePowerDialog();
   if (wasCounting) showNotice(reason, "info", true);
 }
 
-async function sendPower(action) {
+function closePowerDialog() {
+  asking = null;
+  $("powerPassword").value = "";
+  if ($("dialog").open) $("dialog").close();
+}
+
+async function sendPower(action, password) {
   const { name } = ACTIONS[action];
   sent = { action, at: Date.now(), uptime: status?.uptime_seconds ?? null, wentOffline: false };
   showNotice(`正在${name}…`);
@@ -307,7 +430,7 @@ async function sendPower(action) {
     await getJSON("/api/power", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
+      body: JSON.stringify({ action, panel_password: password }),
     });
     if (info.dry_run) {
       sent = null;
@@ -326,6 +449,7 @@ async function sendPower(action) {
 for (const [action, { button }] of Object.entries(ACTIONS)) {
   button.addEventListener("click", () => askPower(action));
 }
+$("powerForm").addEventListener("submit", submitPassword);
 $("cancelBtn").addEventListener("click", () => cancelPower("已取消"));
 // 按 Esc 关闭弹窗
 $("dialog").addEventListener("cancel", (event) => {
@@ -348,5 +472,8 @@ applyTheme(
   localStorage.getItem("theme") ||
     (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"),
 );
-// 等 gauges.js 和 network.js 也加载好再开始
+const updatedTo = sessionStorage.getItem("updated");
+if (updatedTo) showNotice(`面板已更新到 ${updatedTo}`, "info", true);
+sessionStorage.removeItem("updated");
+// 等其他文件也加载好再开始
 document.addEventListener("DOMContentLoaded", startPolling);

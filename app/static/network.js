@@ -124,13 +124,14 @@ function showWifiForm(network) {
   $("wifiPasswordField").classList.toggle("hidden", !needsPassword);
   $("wifiShowField").classList.toggle("hidden", !needsPassword);
   $("wifiPasswordLabel").textContent =
-    manual ? "密码（没有就留空）" : network.saved ? "密码（留空就用已保存的）" : "密码";
+    manual ? "WiFi 密码（没有就留空）" : network.saved ? "WiFi 密码（留空就用已保存的）" : "WiFi 密码";
   $("wifiName").value = "";
   $("wifiPassword").value = "";
+  $("wifiPanelPassword").value = "";
   $("wifiShow").checked = false;
   $("wifiPassword").type = "password";
   showWifiError("");
-  (manual ? $("wifiName") : needsPassword ? $("wifiPassword") : $("wifiConnect")).focus();
+  (manual ? $("wifiName") : needsPassword ? $("wifiPassword") : $("wifiPanelPassword")).focus();
 }
 
 function showWifiError(text) {
@@ -144,13 +145,23 @@ async function submitWifi(event) {
   event.preventDefault();
   const manual = wifiChoice.ssid === "";
   const ssid = manual ? $("wifiName").value : wifiChoice.ssid;
+  if (!$("wifiPanelPassword").value) {
+    showWifiError("请输入面板密码");
+    $("wifiPanelPassword").focus();
+    return;
+  }
   $("wifiConnect").disabled = true;
   showWifiError("");
   try {
     await getJSON("/api/wifi/connect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ssid, password: $("wifiPassword").value, hidden: manual }),
+      body: JSON.stringify({
+        ssid,
+        password: $("wifiPassword").value,
+        hidden: manual,
+        panel_password: $("wifiPanelPassword").value,
+      }),
       signal: AbortSignal.timeout(25000),
     });
     wifiSwitch = { ssid, at: Date.now() };
@@ -207,6 +218,7 @@ $("wifiShow").addEventListener("change", (event) => {
 $("wifiDialog").addEventListener("close", () => {
   clearInterval(wifiTimer);
   $("wifiPassword").value = "";
+  $("wifiPanelPassword").value = "";
 });
 
 onRefresh.push((online) => {

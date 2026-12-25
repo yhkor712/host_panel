@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -21,12 +22,17 @@ import (
 //go:embed static
 var staticFiles embed.FS
 
+var started = time.Now()
+
 type server struct {
-	cfg     Config
-	monitor *Monitor
-	history *History
-	power   Power
-	wifi    wifiControl
+	cfg      Config
+	monitor  *Monitor
+	history  *History
+	power    Power
+	wifi     wifiControl
+	password passwordGuard
+	update   updateControl
+	settings *settingsStore
 }
 
 // wifiControl 由 WiFi 实现，测试时可以替换。
@@ -35,6 +41,13 @@ type wifiControl interface {
 	Scan() error
 	Connect(WiFiRequest) error
 	Confirm() error
+}
+
+// updateControl 由 Updater 实现，测试时可以替换。
+type updateControl interface {
+	State() UpdateState
+	Check(ctx context.Context, force bool) UpdateState
+	Start() error
 }
 
 func main() {
@@ -52,10 +65,12 @@ func main() {
 
 	busSocket := filepath.Join(cfg.HostDir, "run/dbus/system_bus_socket")
 	s := &server{
-		cfg:     cfg,
-		monitor: newMonitor(cfg.HostDir),
-		history: &History{},
-		wifi:    &WiFi{busSocket: busSocket, wpaDir: filepath.Join(cfg.HostDir, "run/wpa_supplicant")},
+		cfg:      cfg,
+		monitor:  newMonitor(cfg.HostDir),
+		history:  &History{},
+		wifi:     &WiFi{busSocket: busSocket, wpaDir: filepath.Join(cfg.HostDir, "run/wpa_supplicant")},
+		settings: openSettings(filepath.Join(cfg.DataDir, "settings.json")),
+		update:   newUpdater(filepath.Join(cfg.HostDir, "run/docker.sock"), busSocket),
 	}
 	go s.history.run(s.monitor)
 	if cfg.DryRun {
@@ -70,7 +85,10 @@ func main() {
 		}
 	}
 
-	log.Printf("主机面板已启动：http://%s", localAddress(cfg.Listen))
+	if cfg.Password == "" {
+		log.Print("没有设置 PANEL_PASSWORD，所以不能关机、重启、换 WiFi 和更新")
+	}
+	log.Printf("主机面板 %s 已启动：http://%s", version, localAddress(cfg.Listen))
 	if len(cfg.AllowedNetworks) > 0 {
 		log.Printf("可以直接打开的网段：%v", cfg.AllowedNetworks)
 	}
@@ -79,7 +97,7 @@ func main() {
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      20 * time.Second,
+		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	log.Fatal(srv.ListenAndServe())
@@ -89,6 +107,9 @@ func (s *server) routes() http.Handler {
 	static, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		log.Fatal(err)
+	}
+	if s.cfg.StaticDir != "" {
+		static = os.DirFS(s.cfg.StaticDir)
 	}
 
 	app := http.NewServeMux()
@@ -105,6 +126,11 @@ func (s *server) routes() http.Handler {
 	app.HandleFunc("POST /api/wifi/connect", s.handleWiFiConnect)
 	app.HandleFunc("POST /api/wifi/confirm", s.handleWiFiConfirm)
 	app.HandleFunc("POST /api/power", s.handlePower)
+	app.HandleFunc("POST /api/settings", s.handleSettings)
+	app.HandleFunc("GET /api/update", s.handleUpdateState)
+	app.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
+	app.HandleFunc("POST /api/update", s.handleUpdate)
+	app.HandleFunc("POST /api/check-password", s.handleCheckPassword)
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -202,8 +228,10 @@ func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 		"links":        s.cfg.Links,
 		"stop_note":    s.cfg.StopNote,
 		"dry_run":      s.cfg.DryRun,
+		"password_set": s.cfg.Password != "",
 		"power_errors": powerErrors,
 		"hardware":     s.monitor.Hardware(),
+		"settings":     s.settings.get(),
 	})
 }
 
@@ -212,7 +240,12 @@ func (s *server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	if s.cfg.HostName != "" {
 		status.Host = s.cfg.HostName
 	}
-	writeJSON(w, http.StatusOK, status)
+	// 页面靠这两项知道面板更新过，或者重新启动过
+	writeJSON(w, http.StatusOK, struct {
+		Status
+		Version string `json:"version"`
+		Started int64  `json:"started"`
+	}{status, version, started.UnixNano()})
 }
 
 func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
@@ -239,17 +272,20 @@ func (s *server) handleWiFiScan(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *server) handleWiFiConnect(w http.ResponseWriter, r *http.Request) {
-	var req WiFiRequest
-	if !readJSON(w, r, &req) {
+	var body struct {
+		WiFiRequest
+		PanelPassword string `json:"panel_password"`
+	}
+	if !readJSON(w, r, &body) || !s.passwordOK(w, r, body.PanelPassword) {
 		return
 	}
 	// 只记名称，密码不能写进日志
-	log.Printf("%s 请求连接 WiFi %q", who(r), req.SSID)
+	log.Printf("%s 请求连接 WiFi %q", who(r), body.SSID)
 	if s.cfg.DryRun {
 		writeError(w, http.StatusConflict, "测试模式：没有切换 WiFi")
 		return
 	}
-	finish(w, s.wifi.Connect(req))
+	finish(w, s.wifi.Connect(body.WiFiRequest))
 }
 
 func (s *server) handleWiFiConfirm(w http.ResponseWriter, _ *http.Request) {
@@ -258,13 +294,17 @@ func (s *server) handleWiFiConfirm(w http.ResponseWriter, _ *http.Request) {
 
 func (s *server) handlePower(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Action string `json:"action"`
+		Action        string `json:"action"`
+		PanelPassword string `json:"panel_password"`
 	}
 	if !readJSON(w, r, &body) {
 		return
 	}
 	if _, ok := powerMethods[body.Action]; !ok {
 		writeError(w, http.StatusBadRequest, "只支持 poweroff 和 reboot")
+		return
+	}
+	if !s.passwordOK(w, r, body.PanelPassword) {
 		return
 	}
 
@@ -274,6 +314,65 @@ func (s *server) handlePower(w http.ResponseWriter, r *http.Request) {
 		log.Printf("%s 失败：%v", body.Action, err)
 	}
 	finish(w, err)
+}
+
+// handleSettings 只改配色和链接，不影响主机，所以不用密码。
+func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	var next Settings
+	if readJSON(w, r, &next) {
+		finish(w, s.settings.save(next))
+	}
+}
+
+func (s *server) handleUpdateState(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.update.Check(r.Context(), false))
+}
+
+func (s *server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.update.Check(r.Context(), true))
+}
+
+func (s *server) handleUpdate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PanelPassword string `json:"panel_password"`
+	}
+	if !readJSON(w, r, &body) || !s.passwordOK(w, r, body.PanelPassword) {
+		return
+	}
+	log.Printf("%s 请求更新面板", who(r))
+	switch {
+	case s.cfg.DryRun:
+		writeError(w, http.StatusConflict, "测试模式：没有更新")
+	case s.wifi.State().Switching != nil:
+		finish(w, errBusy) // 换掉程序后，就没有人负责恢复原来的 WiFi 了
+	default:
+		finish(w, s.update.Start())
+	}
+}
+
+// handleCheckPassword 让页面在倒数之前就知道密码对不对。真正执行时还会再检查一次。
+func (s *server) handleCheckPassword(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PanelPassword string `json:"panel_password"`
+	}
+	if readJSON(w, r, &body) && s.passwordOK(w, r, body.PanelPassword) {
+		finish(w, nil)
+	}
+}
+
+// passwordOK 检查面板密码，不对时直接回应错误。
+func (s *server) passwordOK(w http.ResponseWriter, r *http.Request, password string) bool {
+	err := s.password.check(s.cfg.Password, password, who(r), time.Now())
+	if err == nil {
+		return true
+	}
+	log.Printf("%s：%v", who(r), err)
+	code := http.StatusForbidden
+	if errors.Is(err, errTooManyPasswords) {
+		code = http.StatusTooManyRequests
+	}
+	writeError(w, code, err.Error())
+	return false
 }
 
 func who(r *http.Request) string {
@@ -307,7 +406,8 @@ func finish(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 	case errors.As(err, &invalid):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, errBusy), errors.Is(err, errNotManaged), errors.Is(err, errNoWiFi):
+	case errors.Is(err, errBusy), errors.Is(err, errNotManaged), errors.Is(err, errNoWiFi),
+		errors.Is(err, errUpdating), errors.Is(err, errNotCompose):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())

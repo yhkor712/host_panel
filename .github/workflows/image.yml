@@ -1,10 +1,10 @@
-# 每次上传到 main，先测试，再编译三种处理器的镜像，放到 ghcr.io
+# 程序有改动并上传到 main 时，先测试，再编译三种处理器的镜像，放到 ghcr.io
 name: 镜像
 
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md"]
+    paths: ["app/**", "go.*", Dockerfile, .github/workflows/image.yml]
   workflow_dispatch:
 
 permissions:
@@ -31,10 +31,22 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
+      # 面板靠版本号判断有没有更新，所以每次都要改。手动执行时可以重做同一版
+      - name: 检查版本号
+        run: |
+          VERSION=$(cat app/VERSION)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          if [ "$GITHUB_EVENT_NAME" = push ] && docker manifest inspect "$IMAGE:$VERSION" > /dev/null 2>&1; then
+            echo "::error file=app/VERSION::$VERSION 已经发布过，请先改 app/VERSION"
+            exit 1
+          fi
+
       - name: 编译并上传
         run: |
           docker buildx create --use
           docker buildx build --push --provenance=false \
             --platform linux/amd64,linux/arm64,linux/arm/v7 \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            -t "$IMAGE:latest" -t "$IMAGE:${GITHUB_SHA::7}" .
+            --label "org.opencontainers.image.version=$VERSION" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            -t "$IMAGE:latest" -t "$IMAGE:$VERSION" .

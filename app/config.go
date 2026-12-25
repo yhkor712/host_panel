@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 // Link 是页面底部的跳转链接。
@@ -19,20 +20,32 @@ type Link struct {
 type Config struct {
 	Listen          string          // 监听地址，没有设置网段时只听本机
 	HostDir         string          // 宿主机文件在容器内的挂载位置
+	DataDir         string          // 保存设置的位置
+	StaticDir       string          // 开发用：直接读这里的网页文件，改了不用重新编译
 	HostName        string          // 页面上显示的名称，不设置就用系统主机名
 	Links           []Link          // 跳转链接
 	StopNote        string          // 关机会停掉哪些服务，显示在确认弹窗里
 	AllowedNetworks []netip.Prefix  // 可以直接打开的网段，本机总是可以
 	AllowedUsers    map[string]bool // 允许的 Tailscale 账号，空表示不检查
+	Password        string          // 面板密码，空表示不能关机、重启和换 WiFi
 	DryRun          bool            // 测试模式：只记录，不执行关机和重启
 }
 
 func loadConfig(getenv func(string) string) (Config, error) {
 	cfg := Config{
 		HostDir:      orDefault(getenv("HOST_DIR"), "/host"),
+		DataDir:      orDefault(getenv("DATA_DIR"), "/data"),
+		StaticDir:    strings.TrimSpace(getenv("STATIC_DIR")),
 		HostName:     strings.TrimSpace(getenv("HOST_NAME")),
 		StopNote:     strings.TrimSpace(getenv("STOP_NOTE")),
 		AllowedUsers: map[string]bool{},
+		Password:     getenv("PANEL_PASSWORD"),
+	}
+	if n := utf8.RuneCountInString(cfg.Password); n > 0 && n < minPasswordLength {
+		return cfg, fmt.Errorf("PANEL_PASSWORD 太短，至少要 %d 个字符", minPasswordLength)
+	}
+	if cfg.Password != strings.TrimSpace(cfg.Password) {
+		return cfg, fmt.Errorf("PANEL_PASSWORD 的开头和结尾不能是空格")
 	}
 
 	links, err := parseLinks(getenv("LINKS"))
