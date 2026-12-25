@@ -55,6 +55,15 @@ type Updater struct {
 	checked  time.Time
 }
 
+// hostDocker 是主机上 docker 命令的位置。snap 版的数据放在 /var/snap/docker 下面，命令也不在 /usr/bin。
+func hostDocker(mountInfo string) string {
+	mounts, _ := os.ReadFile(mountInfo)
+	if snapContainer.Match(mounts) {
+		return "/snap/bin/docker"
+	}
+	return "/usr/bin/docker"
+}
+
 func newUpdater(dockerSocket, busSocket string) *Updater {
 	return &Updater{
 		dockerSocket: dockerSocket,
@@ -66,7 +75,7 @@ func newUpdater(dockerSocket, busSocket string) *Updater {
 				return Text{"Can't reach D-Bus", "无法连接 D-Bus"}.because(err)
 			}
 			defer conn.Close()
-			const docker = "/usr/bin/docker"
+			docker := hostDocker("/proc/self/mountinfo")
 			if !last {
 				return runOnHost(ctx, conn, docker, args...)
 			}
@@ -173,7 +182,10 @@ type panelContainer struct {
 	}
 }
 
-var containerID = regexp.MustCompile(`/containers/([0-9a-f]{64})/`)
+var (
+	containerID   = regexp.MustCompile(`/containers/([0-9a-f]{64})/`)
+	snapContainer = regexp.MustCompile(`/snap/docker/\S+/containers/[0-9a-f]{64}/`)
+)
 
 func (u *Updater) self() (panelContainer, error) {
 	var c panelContainer

@@ -74,6 +74,9 @@ func main() {
 		sudo:     newSudoPassword(busSocket),
 		update:   newUpdater(filepath.Join(cfg.HostDir, "run/docker.sock"), busSocket),
 	}
+	if s.monitor.system, err = hostSystem(busSocket); err != nil {
+		log.Printf("cannot ask the host for its OS name, reading os-release: %v", err)
+	}
 	go s.history.run(s.monitor)
 	if cfg.DryRun {
 		s.power = dryRun{}

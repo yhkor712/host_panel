@@ -460,6 +460,11 @@ func TestReadHostFiles(t *testing.T) {
 		t.Errorf("硬件 %+v", h)
 	}
 
+	m.system = "Ubuntu 24.04.5 LTS"
+	if got := m.Read().OS; got != m.system {
+		t.Errorf("应优先用主机报告的系统名称，得到 %q", got)
+	}
+
 	write("host/run/reboot-required", "")
 	os.RemoveAll(dir + "/sys")
 	if s = m.Read(); !s.RebootRequired || s.Temperature != nil {
@@ -739,6 +744,14 @@ func TestUpdater(t *testing.T) {
 
 	mounts := filepath.Join(dir, "mountinfo")
 	os.WriteFile(mounts, []byte("1 2 8:2 /var/lib/docker/containers/"+id+"/resolv.conf /etc/resolv.conf ro - ext4 /dev/sda2 rw\n"), 0o644)
+	if got := hostDocker(mounts); got != "/usr/bin/docker" {
+		t.Errorf("apt 版 Docker 的命令 %s", got)
+	}
+	snap := filepath.Join(dir, "mountinfo-snap")
+	os.WriteFile(snap, []byte("1 2 8:2 /var/snap/docker/common/var-lib-docker/containers/"+id+"/resolv.conf /etc/resolv.conf ro - ext4 /dev/sda2 rw\n"), 0o644)
+	if got := hostDocker(snap); got != "/snap/bin/docker" {
+		t.Errorf("snap 版 Docker 的命令 %s", got)
+	}
 	var ran []string
 	fail := map[string]error{}
 	done := make(chan bool, 10)

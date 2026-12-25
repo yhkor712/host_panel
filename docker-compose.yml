@@ -16,8 +16,8 @@ services:
     mem_limit: 64m
     cap_drop:
       - ALL
+    # 不要加 no-new-privileges，snap 版 Docker 会因此无法启动
     security_opt:
-      - no-new-privileges:true
       # Ubuntu 默认的 AppArmor 规则会挡住容器访问宿主机 D-Bus，关机需要它
       - apparmor=unconfined
     volumes:

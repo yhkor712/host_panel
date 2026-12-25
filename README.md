@@ -11,7 +11,7 @@
 
 ## 特点
 
-- 适用于装了 Docker 的 Ubuntu 和 Raspberry Pi OS，包括 512 MB 内存的 Pi Zero 2 W。
+- 适用于装了 Docker 的 Ubuntu 和 Raspberry Pi OS，包括 512 MB 内存的 Pi Zero 2 W。apt 和 snap 版的 Docker 都可以。
 - 没有数据库。走势每分钟记一次，只放在内存里，重启后重新开始。只有改设置时才写硬盘。
 - 关机和重启要先输入密码（默认是主机的 sudo 密码），再倒数 10 秒。期间点取消、切到其他应用或锁屏都会取消。
 
@@ -27,6 +27,8 @@
 
 2. 运行 `docker compose up -d`。
 3. 在这个网段的设备上打开 `http://<主机 IP>:9180`。关机等操作用主机的 sudo 密码，也可以[另外设一个](#密码)。
+
+用 snap 装的 Docker（`snap list docker` 看得到）只能读取家目录里的文件，所以 `docker-compose.yml` 要放在家目录下面。日志里出现 `exec /host_panel: operation not permitted` 的话，删掉 `docker-compose.yml` 里的 `- no-new-privileges:true`，再运行 `docker compose up -d`。
 
 ## 更新
 

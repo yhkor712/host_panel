@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/godbus/dbus/v5"
 )
 
 const (
@@ -73,6 +76,7 @@ type rates struct {
 // Monitor 读取主机数据。实时数据只在有人请求时读取。
 type Monitor struct {
 	procDir, sysDir, hostDir string
+	system                   string // 主机报告的系统名称，空的就读 os-release
 
 	mu        sync.Mutex
 	last      counters
@@ -145,7 +149,26 @@ func (m *Monitor) hostName() string {
 	return name
 }
 
+// hostSystem 向主机询问系统名称。snap 版 Docker 挂进来的 os-release 是 snap 自己的，会显示成 Ubuntu Core。
+func hostSystem(busSocket string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := dbus.Connect("unix:path="+busSocket, dbus.WithContext(ctx))
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	const service = "org.freedesktop.hostname1"
+	var name string
+	err = conn.Object(service, "/org/freedesktop/hostname1").
+		CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, service, "OperatingSystemPrettyName").Store(&name)
+	return name, err
+}
+
 func (m *Monitor) osName() string {
+	if m.system != "" {
+		return m.system
+	}
 	data, err := os.ReadFile(filepath.Join(m.hostDir, "os-release"))
 	if err != nil {
 		return ""
