@@ -7,11 +7,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/godbus/dbus/v5"
 )
 
 type fakePower struct {
@@ -261,7 +260,7 @@ func TestHistory(t *testing.T) {
 		if i == 7 {
 			cpu = 90
 		}
-		h.add(point{at: now.Unix() - int64(i)*60, values: [seriesCount]float32{cpu, 40, nan}})
+		h.add(point{at: now.Unix() - int64(i)*60, values: [seriesCount]float32{cpu, 40, nan, 1000, nan}})
 	}
 	if len(h.points) != historySize {
 		t.Errorf("保存了 %d 个点", len(h.points))
@@ -338,25 +337,28 @@ func TestWiFiChoice(t *testing.T) {
 	}
 	cases := []struct {
 		ssid, password string
-		saved          string
+		saved          bool
 		security       string
-		existing       string
+		useSaved       bool
 		fails          bool
 	}{
-		{"home", "12345678", "", securityPSK, "", false},
-		{"home", "", "/saved", securityPSK, "/saved", false},
-		{"home", "12345678", "/saved", securityPSK, "", false}, // 填了新密码就不用旧配置
-		{"home", "", "", "", "", true},
-		{"new", "12345678", "", securitySAE, "", false},
-		{"cafe", "", "", securityOpen, "", false},
-		{"corp", "12345678", "", "", "", true},
-		{"hidden", "12345678", "", securityPSK, "", false},
-		{"hidden", "", "", securityOpen, "", false},
+		{"home", "12345678", false, securityPSK, false, false},
+		{"home", "", true, securityPSK, true, false},
+		{"home", "12345678", true, securityPSK, false, false}, // 填了新密码就不用旧配置
+		{"home", "", false, "", false, true},
+		{"new", "12345678", false, securitySAE, false, false},
+		{"cafe", "", false, securityOpen, false, false},
+		{"corp", "12345678", false, "", false, true},
+		{"hidden", "12345678", false, securityPSK, false, false},
+		{"hidden", "", false, securityOpen, false, false},
 	}
 	for _, c := range cases {
-		security, existing, err := choose(WiFiRequest{SSID: c.ssid, Password: c.password}, networks, dbus.ObjectPath(c.saved))
-		if (err != nil) != c.fails || security != c.security || string(existing) != c.existing {
-			t.Errorf("%+v 得到 %q %q %v", c, security, existing, err)
+		for i := range networks {
+			networks[i].Saved = c.saved && networks[i].SSID == c.ssid
+		}
+		security, useSaved, err := choose(WiFiRequest{SSID: c.ssid, Password: c.password}, networks)
+		if (err != nil) != c.fails || security != c.security || useSaved != c.useSaved {
+			t.Errorf("%+v 得到 %q %v %v", c, security, useSaved, err)
 		}
 	}
 	for _, bad := range []WiFiRequest{{}, {SSID: strings.Repeat("x", 33)}, {SSID: "a", Password: "short"}, {SSID: "a", Password: "密码密码密码"}} {
@@ -371,5 +373,43 @@ func TestWiFiChoice(t *testing.T) {
 		if got := securityOf(flags[0], flags[1]); got != want {
 			t.Errorf("%x 得到 %s，应为 %s", flags, got, want)
 		}
+	}
+}
+
+func TestWPAText(t *testing.T) {
+	scan := "bssid / frequency / signal level / flags / ssid\n" +
+		"aa:00\t5180\t-40\t[WPA2-PSK-CCMP][ESS]\tHome\n" +
+		"aa:01\t2437\t-60\t[WPA2-PSK-CCMP][ESS]\tHome\n" +
+		"bb:00\t2437\t-70\t[WPA2-PSK+SAE-CCMP][ESS]\t\\xe5\\x92\\x96 \\\"x\\\"\n" +
+		"cc:00\t2437\t-55\t[WPA2-SAE-CCMP][ESS]\tThree\n" +
+		"dd:00\t2437\t-80\t[ESS]\tFree\n" +
+		"ee:00\t2437\t-80\t[WPA2-EAP-CCMP][ESS]\tCorp\n" +
+		"ff:00\t2437\t-80\t[WPA2-PSK-CCMP][ESS]\t\n"
+	got := mergeNetworks(parseScan(scan, map[string]string{"Home": "0"}, "aa:01"))
+	want := []WiFiNetwork{
+		{"Home", 100, securityPSK, true, true}, {"Three", 90, securitySAE, false, false},
+		{`咖 "x"`, 60, securityPSK, false, false}, {"Corp", 40, securityUnsupported, false, false},
+		{"Free", 40, securityOpen, false, false},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("得到\n%+v，应为\n%+v", got, want)
+	}
+	list := "network id / ssid / bssid / flags\n0\tHome\tany\t[DISABLED]\n1\tNew\tany\t[TEMP-DISABLED]\n"
+	if !wrongPassword(list, "1") || wrongPassword(list, "0") {
+		t.Error("没有认出密码错误")
+	}
+	// IEEE 802.11i 附录里的标准例子
+	a := &wpaAttempt{backend: wpaBackend{iface: "wlan0"}, security: securityPSK,
+		req: WiFiRequest{SSID: "IEEE", Password: "password"}}
+	if key := a.accessPoint()["password"]; key != "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e" {
+		t.Errorf("密钥换算不对：%v", key)
+	}
+	a.req = WiFiRequest{SSID: `a.b="c`, Hidden: true}
+	a.security = securityOpen
+	if s := a.netplanSetting(a.accessPoint()); s != `network.wifis.wlan0={"access-points":{"a.b=\"c":{"hidden":true}}}` {
+		t.Errorf("得到 %s", s)
+	}
+	if s := a.netplanSetting(nil); s != `network.wifis.wlan0={"access-points":{"a.b=\"c":null}}` {
+		t.Errorf("得到 %s", s)
 	}
 }

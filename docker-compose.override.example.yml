@@ -5,7 +5,7 @@ services:
     environment:
       # 页面上显示的名称，不设置就用系统主机名
       HOST_NAME: "myhost"
-      # 页面底部的跳转链接，用逗号分隔
+      # 页面上方的跳转链接，用逗号分隔
       LINKS: "Dockge=https://myhost.example.ts.net:5001,Cockpit=https://myhost.example.ts.net:9090"
       # 关机会停掉的服务，显示在确认弹窗里
       STOP_NOTE: "Home Assistant、Postgres"

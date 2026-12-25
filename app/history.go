@@ -8,14 +8,16 @@ import (
 
 const (
 	historyStep = time.Minute
-	historySize = 24 * 60 // 24 小时，每分钟一个点，约 30 KB 内存
+	historySize = 24 * 60 // 24 小时，每分钟一个点，约 50 KB 内存
 )
 
-// 走势图的三项数据，顺序与 point.values 一致。
+// 走势图的数据，顺序与 point.values 一致。
 const (
 	seriesCPU = iota
 	seriesMemory
 	seriesTemperature
+	seriesRx
+	seriesTx
 	seriesCount
 )
 
@@ -31,7 +33,8 @@ type History struct {
 	next   int // 写满后，下一个要覆盖的位置
 }
 
-// HistoryView 是给页面画图的数据。每个点是 [时间, CPU, 内存, 温度]，读不到的为 null。
+// HistoryView 是给页面画图的数据。每个点是 [时间, CPU, 内存, 温度, 下载, 上传]，
+// 读不到的为 null。
 type HistoryView struct {
 	Now    int64        `json:"now"`
 	Range  int64        `json:"range"`
@@ -42,7 +45,7 @@ type HistoryView struct {
 	Max     []*float64 `json:"max"`
 }
 
-// run 每分钟记一次。CPU 是这一分钟的平均值。
+// run 每分钟记一次。CPU 和网速是这一分钟的平均值。
 func (h *History) run(m *Monitor) {
 	previous, _ := m.sample()
 	time.Sleep(2 * time.Second) // 先很快记下第一个点，不用等一分钟
@@ -54,7 +57,12 @@ func (h *History) run(m *Monitor) {
 		}
 		if now, err := m.sample(); err == nil {
 			if !previous.at.IsZero() {
-				p.values[seriesCPU] = float32(ratesBetween(previous, now).cpu)
+				r := ratesBetween(previous, now)
+				p.values[seriesCPU] = float32(r.cpu)
+				if r.network != nil {
+					p.values[seriesRx] = float32(r.network.RxPerSec)
+					p.values[seriesTx] = float32(r.network.TxPerSec)
+				}
 			}
 			previous = now
 		}

@@ -52,7 +52,7 @@ func main() {
 		cfg:     cfg,
 		monitor: newMonitor(cfg.HostDir),
 		history: &History{},
-		wifi:    &WiFi{socket: busSocket},
+		wifi:    &WiFi{busSocket: busSocket, wpaDir: filepath.Join(cfg.HostDir, "run/wpa_supplicant")},
 	}
 	go s.history.run(s.monitor)
 	if cfg.DryRun {

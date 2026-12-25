@@ -24,8 +24,7 @@ function nicRow(nic) {
     nic.signal_dbm != null && signalText(signalPercent(nic.signal_dbm)),
     nic.speed_mbps && (nic.speed_mbps >= 1000 ? `${nic.speed_mbps / 1000} Gbps` : `${nic.speed_mbps} Mbps`),
   ];
-  const note = [notes.filter(Boolean).join(" · "), nic.mac.toUpperCase()].filter(Boolean).join("\n");
-  return [name, nic.ips.join("、") || "没有 IP 地址", note];
+  return [name, nic.ips.join("、") || "没有 IP 地址", [notes.filter(Boolean).join("，"), nic.mac.toUpperCase()]];
 }
 
 async function loadNetwork() {
@@ -48,6 +47,8 @@ async function loadNetwork() {
 async function loadWifi() {
   wifi = await getJSON("/api/wifi");
   $("wifiBtn").classList.toggle("hidden", !wifi.available);
+  $("wifiReason").textContent = wifi.reason && `这里不能设置 WiFi：${wifi.reason}`;
+  $("wifiReason").classList.toggle("hidden", !wifi.reason);
   if ($("wifiDialog").open) renderWifiList();
 }
 
@@ -74,7 +75,7 @@ function renderWifiList() {
         network.security === "open" && "没有密码",
         network.security === "unsupported" && "不支持",
         signalText(network.signal),
-      ].filter(Boolean).join(" · ");
+      ].filter(Boolean).join("，");
       button.append(name, note);
       button.disabled = network.active || network.security === "unsupported";
       button.addEventListener("click", () => showWifiForm(network));
@@ -99,6 +100,7 @@ async function openWifi() {
 function showWifiList() {
   wifiChoice = null;
   $("wifiTitle").textContent = "设置 WiFi";
+  $("wifiHelp").textContent = `切换时主机的 WiFi 会断开一会儿。如果连不上，2 分钟内会自动恢复现在的网络。${wifi.note}`;
   $("wifiForm").classList.add("hidden");
   $("wifiList").classList.remove("hidden");
   $("wifiListActions").classList.remove("hidden");
@@ -178,7 +180,7 @@ async function followWifiSwitch(online) {
   }
   if (wifiSwitch !== current || wifi.switching) return;
   wifiSwitch = null;
-  if (wifi.last?.ok) showNotice(`已连上 ${wifi.last.ssid}`, "info", true);
+  if (wifi.last?.ok) showNotice(`已连上 ${wifi.last.ssid}${wifi.last.note && `。${wifi.last.note}`}`, "info", !wifi.last.note);
   else showNotice(`没有切换到 ${current.ssid}：${wifi.last?.error ?? "主机重新启动过，请检查现在的网络"}`, "error");
   loadNetwork();
 }
@@ -206,5 +208,5 @@ onRefresh.push((online) => {
   wasOnline = online;
   if (back) loadWifi().catch(() => { wasOnline = false; });
   if (online && (back || Date.now() - networkLoadedAt > NETWORK_REFRESH_MS)) loadNetwork();
-  followWifiSwitch(online);
+  return followWifiSwitch(online);
 });

@@ -3,7 +3,7 @@
 单台主机的状态和电源面板。每台主机各装一份，只管自己。
 
 - **状态**：CPU、内存、硬盘、温度、网速，以及 1 小时和 24 小时走势
-- **网络**：各网卡的 IP、MAC、WiFi 信号、网关和 DNS；由 NetworkManager 管理 WiFi 的主机还可以切换 WiFi
+- **网络**：各网卡的 IP、MAC、WiFi 信号、网关和 DNS，还可以切换 WiFi
 - **详情**：机型、处理器、供电、风扇、固态硬盘温度等，读不到的不显示
 - **电源**：关机、重启
 
@@ -57,9 +57,16 @@ sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 
 ## WiFi
 
-只有 NetworkManager 管理 WiFi 的主机（例如 Raspberry Pi OS）才会出现“设置 WiFi”按钮。用 netplan 和 systemd-networkd 的 Ubuntu Server 只显示状态。
+有 WiFi 网卡的主机会出现“设置 WiFi”按钮。程序会自动判断由谁管理：
 
-切换前会先让 NetworkManager 建立检查点。页面能通过新网络重新连上主机才会保留，否则最多 2 分钟自动恢复原来的网络。所以切换时**不要关闭页面**。支持 WPA2、WPA3 个人版和没有密码的网络，不支持企业网络。
+| | NetworkManager | wpa_supplicant + netplan |
+|---|---|---|
+| 常见系统 | Raspberry Pi OS、Ubuntu 桌面版 | Ubuntu Server |
+| 切换前 | 建立检查点 | 只临时切换，不改配置 |
+| 确认后 | 保存在 NetworkManager | 写进 `/etc/netplan`，不影响有线网络 |
+| 主机重启后 | 自动连回最近用的 WiFi | 在保存过的 WiFi 里挑一个，可能是旧的那个 |
+
+页面能通过新网络重新连上主机才会保留，否则最多 2 分钟自动恢复原来的网络。所以切换时**不要关闭页面**。支持 WPA2、WPA3 个人版和没有密码的网络，不支持企业网络。不能设置固定 IP。
 
 第一次使用时，最好人在主机旁边。
 
@@ -67,7 +74,7 @@ sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 
 - 没有登录。能打开页面的人就能关机和换 WiFi，所以只应通过 Tailscale Serve 开放，不要用 Funnel 或其他方式放到公网。
 - 程序只提供关机、重启和切换 WiFi，并会拒绝其他网页发来的请求。
-- WiFi 密码交给 NetworkManager 保存，不会写进日志。
+- WiFi 密码由系统保存（NetworkManager 或 netplan），不会写进日志。
 - 容器能访问宿主机的 D-Bus 和 `/run`，权限接近 root，不要在里面加其他程序。
 
 ## 开发（不用装 Go）

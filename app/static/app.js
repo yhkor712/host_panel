@@ -15,32 +15,6 @@ const ICONS = {
     '<path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
 };
 
-const LEVEL_TEXT = { warning: "偏高", critical: "过高" };
-
-// warning / critical 是变色的界线；树莓派约 80°C 开始降频
-const METRICS = [
-  {
-    id: "cpu", label: "CPU", unit: "%", warning: 85, critical: 95,
-    value: (s) => s.cpu_percent,
-    detail: (s) => (s.load1 == null ? "" : `负载 ${s.load1.toFixed(2)}`),
-  },
-  {
-    id: "memory", label: "内存", unit: "%", warning: 80, critical: 90,
-    value: (s) => s.memory?.percent,
-    detail: (s) => usageText(s.memory),
-  },
-  {
-    id: "disk", label: "硬盘", unit: "%", warning: 80, critical: 90,
-    value: (s) => s.disk?.percent,
-    detail: (s) => usageText(s.disk),
-  },
-  {
-    id: "temperature", label: "温度", unit: "°C", warning: 70, critical: 80,
-    value: (s) => s.temperature,
-    detail: () => "",
-  },
-];
-
 const ACTIONS = {
   reboot: { name: "重启", verb: "重启", button: $("rebootBtn") },
   poweroff: { name: "关机", verb: "关闭", button: $("poweroffBtn") },
@@ -51,10 +25,10 @@ let infoLoaded = false;
 let status = null;
 let failures = 0;
 let pollTimer = null;
-let fetchSeq = 0;
+let refreshing = false;
 let noticeTimer = null;
 let countdown = null; // { action, deadline, timer }
-const onRefresh = []; // 每次刷新后执行，由 trends.js 和 network.js 加入
+const onRefresh = []; // 每次刷新后执行，由 gauges.js 和 network.js 加入；返回 Promise 的会等它完成
 let sent = null; // 已发出的关机 / 重启：{ action, at, uptime, wentOffline }
 
 /* ---------- 主题 ---------- */
@@ -100,17 +74,21 @@ function fillRows(list, rows) {
   list.replaceChildren(
     ...rows
       .filter(([, value]) => value)
-      .map(([name, value, note]) => {
+      .map(([name, value, notes = []]) => {
         const row = document.createElement("div");
         const dt = document.createElement("dt");
         const dd = document.createElement("dd");
         dt.textContent = name;
         dd.textContent = value;
-        if (note) {
-          const small = document.createElement("span");
-          small.className = "row-note";
-          small.textContent = note;
-          dd.append(small);
+        if (notes.length > 0) {
+          const line = document.createElement("span");
+          line.className = "row-notes";
+          for (const text of notes.filter(Boolean)) {
+            const note = document.createElement("span");
+            note.textContent = text;
+            line.append(note);
+          }
+          dd.append(line);
         }
         row.append(dt, dd);
         return row;
@@ -127,86 +105,16 @@ function uptimeText(seconds) {
   return `${minutes} 分钟`;
 }
 
-function buildMetrics() {
-  for (const m of METRICS) {
-    const card = document.createElement("div");
-    card.className = "metric";
-    card.id = `metric-${m.id}`;
-    card.innerHTML = `
-      <div class="metric-label">${m.label}</div>
-      <div class="metric-value"><span class="number">—</span><span class="metric-unit"></span></div>
-      <div class="track" role="meter" aria-label="${m.label}" aria-valuemin="0" aria-valuemax="100"><div class="fill"></div></div>
-      <div class="metric-detail"></div>`;
-    $("metrics").append(card);
-  }
-  const net = document.createElement("div");
-  net.className = "metric metric-wide";
-  net.innerHTML = ["rx", "tx"]
-    .map(
-      (key) => `
-      <div>
-        <div class="metric-label">${key === "rx" ? "↓ 下载" : "↑ 上传"}</div>
-        <div class="metric-value" id="${key}Rate">—</div>
-        <div class="metric-detail" id="${key}Total"></div>
-      </div>`,
-    )
-    .join("");
-  $("metrics").append(net);
-}
-
-function renderSpeeds() {
-  const net = status.network;
-  for (const key of ["rx", "tx"]) {
-    const [number, unit] = net ? sizeText(net[`${key}_per_sec`]).split(" ") : ["—", ""];
-    const small = document.createElement("span");
-    small.className = "metric-unit";
-    small.textContent = unit && `${unit}/s`;
-    $(`${key}Rate`).replaceChildren(number, small);
-    $(`${key}Total`).textContent = net ? `开机以来 ${sizeText(net[`${key}_total`])}` : "读不到数据";
-  }
-}
-
-function renderDetails() {
+function renderSystem() {
   const hw = info.hardware;
   if (!hw) return;
-  const ghz = (mhz) => (mhz / 1000).toFixed(1);
-  const speed = [status.cpu_mhz, hw.max_mhz].filter((v) => v != null).map(ghz).join(" / ");
-  const bootedAt = status.uptime_seconds == null ? null : new Date(Date.now() - status.uptime_seconds * 1000);
-  fillRows($("details"), [
+  fillRows($("system"), [
     ["机型", hw.model],
-    ["处理器", `${hw.cores} 核${speed && ` · ${speed} GHz`}`],
-    ["供电", status.low_voltage == null ? "" : status.low_voltage ? "电压过低" : "正常"],
-    ["风扇", status.fan_rpm == null ? "" : status.fan_rpm > 0 ? `${Math.round(status.fan_rpm)} 转/分` : "没有转动"],
-    ["固态硬盘温度", status.ssd_temperature == null ? "" : `${Math.round(status.ssd_temperature)}°C`],
-    ["交换分区", status.swap ? usageText(status.swap) : ""],
+    ["系统", status.os],
     ["内核", hw.kernel],
-    ["开机时间", bootedAt?.toLocaleString("zh-CN", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" })],
+    ["已开机", status.uptime_seconds == null ? "" : uptimeText(status.uptime_seconds)],
+    ["供电", status.low_voltage == null ? "" : status.low_voltage ? "电压过低" : "正常"],
   ]);
-}
-
-function renderMetrics() {
-  for (const m of METRICS) {
-    const card = $(`metric-${m.id}`);
-    const value = m.value(status);
-    const known = value != null;
-    const level = !known ? "" : value >= m.critical ? "critical" : value >= m.warning ? "warning" : "";
-    const track = card.querySelector(".track");
-
-    card.dataset.level = level;
-    card.querySelector(".number").textContent = known ? Math.round(value) : "—";
-    card.querySelector(".metric-unit").textContent = known ? m.unit : "";
-    card.querySelector(".fill").style.width = `${known ? Math.min(Math.max(value, 0), 100) : 0}%`;
-    // 不只靠颜色区分，偏高和过高也写成文字
-    card.querySelector(".metric-detail").textContent =
-      [LEVEL_TEXT[level], known ? m.detail(status) : "读不到数据"].filter(Boolean).join(" · ");
-    if (known) {
-      track.setAttribute("aria-valuenow", Math.round(value));
-      track.setAttribute("aria-valuetext", `${Math.round(value)}${m.unit}`);
-    } else {
-      track.removeAttribute("aria-valuenow");
-      track.setAttribute("aria-valuetext", "读不到数据");
-    }
-  }
 }
 
 function render() {
@@ -217,18 +125,11 @@ function render() {
     $("statusDot").className = `status ${online ? "online" : "offline"}`;
     $("statusText").textContent = online ? "在线" : "连不上";
   }
-  $("metrics").classList.toggle("stale", offline);
 
   if (status) {
     $("hostName").textContent = status.host;
     document.title = `${status.host} · 主机面板`;
-    $("hostMeta").textContent = [
-      status.os,
-      status.uptime_seconds == null ? "" : `已开机 ${uptimeText(status.uptime_seconds)}`,
-    ].filter(Boolean).join(" · ");
-    renderMetrics();
-    renderSpeeds();
-    renderDetails();
+    renderSystem();
   } else if (offline) {
     $("hostName").textContent = "连不上主机";
   }
@@ -263,8 +164,7 @@ function renderInfo() {
       return a;
     }),
   );
-  $("links").classList.toggle("hidden", info.links.length === 0);
-  if (info.dry_run) showNotice("测试模式：不会真的关机或重启");
+  if (info.dry_run && !$("notice").textContent) showNotice("测试模式：不会真的关机或重启");
 }
 
 /* ---------- 取数据 ---------- */
@@ -276,26 +176,33 @@ async function getJSON(url, options = {}) {
   return data;
 }
 
+// 上一次还没结束就不开始新的，否则主机没有回应时，永远等不到超时的结果
 async function refresh() {
-  const seq = ++fetchSeq;
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    await loadStatus();
+    followUp();
+    render();
+    await Promise.all(onRefresh.map((hook) => hook(failures === 0)));
+  } finally {
+    refreshing = false;
+  }
+}
+
+async function loadStatus() {
   try {
     if (!infoLoaded) {
       info = await getJSON("/api/info");
       infoLoaded = true;
       renderInfo();
     }
-    const next = await getJSON("/api/status");
-    if (seq !== fetchSeq) return;
-    status = next;
+    status = await getJSON("/api/status");
     failures = 0;
   } catch {
-    if (seq !== fetchSeq) return;
     failures += 1;
     if (failures >= 2) infoLoaded = false; // 重新连上后，IP 等信息可能已经变了
   }
-  followUp();
-  render();
-  for (const hook of onRefresh) hook(failures === 0);
 }
 
 // 发出关机 / 重启之后，根据连线情况更新提示
@@ -441,6 +348,5 @@ applyTheme(
   localStorage.getItem("theme") ||
     (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"),
 );
-buildMetrics();
-// 等 trends.js 和 network.js 也加载好再开始
+// 等 gauges.js 和 network.js 也加载好再开始
 document.addEventListener("DOMContentLoaded", startPolling);
