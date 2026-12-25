@@ -23,7 +23,7 @@ function renderUpdate() {
   button.textContent = updateLabel();
   button.classList.toggle("primary", available);
   button.disabled =
-    status === null || failures > 0 || checkingUpdate || updateStarted > 0 || (available && !info.password_set);
+    status === null || failures > 0 || checkingUpdate || updateStarted > 0 || (available && !info.password_kind);
   if (status) renderSystem();
 }
 

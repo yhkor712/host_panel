@@ -48,7 +48,8 @@ let info = {
   links: [],
   stop_note: "",
   dry_run: false,
-  password_set: false,
+  password_kind: "", // panel、sudo，空的表示不能操作
+  password_error: null,
   power_errors: {},
   settings: { dockge_port: null, cockpit_port: null, colors },
 };
@@ -212,7 +213,7 @@ function render() {
   $("voltageHint").classList.toggle("hidden", !status?.low_voltage);
 
   for (const [action, { button }] of Object.entries(ACTIONS)) {
-    button.disabled = !online || !infoLoaded || !info.password_set || sent !== null || action in info.power_errors;
+    button.disabled = !online || !infoLoaded || !info.password_kind || sent !== null || action in info.power_errors;
   }
 }
 
@@ -227,10 +228,13 @@ function showNotice(text, kind = "info", done = false) {
 
 function renderInfo() {
   const errors = Object.entries(info.power_errors).map(([a, e]) => ACTIONS[a].unavailable(pick(e)));
-  if (!info.password_set) {
-    errors.unshift(t("PANEL_PASSWORD not set, actions disabled"));
+  if (!info.password_kind) {
+    errors.unshift(t("Actions disabled: {reason}", { reason: pick(info.password_error) }));
   }
-  $("wifiBtn").disabled = !info.password_set;
+  $("wifiBtn").disabled = !info.password_kind;
+  for (const label of document.querySelectorAll(".password-label")) {
+    label.textContent = info.password_kind === "sudo" ? t("sudo password") : t("Panel password");
+  }
   $("powerError").textContent = joinText(errors, "；", "; ");
   $("powerError").classList.toggle("hidden", errors.length === 0);
 
@@ -364,6 +368,9 @@ function askPassword({ title, text, button, kind, onPassword }) {
   $("powerPassword").focus();
 }
 
+const passwordMissing = () =>
+  info.password_kind === "sudo" ? t("Enter the sudo password") : t("Enter the panel password");
+
 function showPasswordError(text) {
   $("powerPasswordError").textContent = text;
   $("powerPasswordError").classList.toggle("hidden", !text);
@@ -376,7 +383,7 @@ async function submitPassword(event) {
   const password = $("powerPassword").value;
   if (!current || $("confirmBtn").disabled) return;
   if (!password) {
-    showPasswordError(t("Enter the panel password"));
+    showPasswordError(passwordMissing());
     return;
   }
   $("confirmBtn").disabled = true;

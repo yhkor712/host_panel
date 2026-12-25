@@ -13,25 +13,24 @@
 
 - 适用于装了 Docker 的 Ubuntu 和 Raspberry Pi OS，包括 512 MB 内存的 Pi Zero 2 W。
 - 没有数据库。走势每分钟记一次，只放在内存里，重启后重新开始。只有改设置时才写硬盘。
-- 关机和重启要先输入面板密码，再倒数 10 秒。期间点取消、切到其他应用或锁屏都会取消。
+- 关机和重启要先输入密码（默认是主机的 sudo 密码），再倒数 10 秒。期间点取消、切到其他应用或锁屏都会取消。
 
 ## 快速开始
 
 镜像已经编译好，支持 arm64、armv7（32 位 Pi OS）和 amd64，Docker 会自动选对的。镜像是公开的，不用登录。机器上只需要 `docker-compose.yml` 这一个文件。
 
-1. 在 `docker-compose.yml` 里填允许打开面板的网段和面板密码：
+1. 在 `docker-compose.yml` 里填允许打开面板的网段：
 
    ```yaml
    ALLOWED_NETWORKS: "192.168.0.0/24"
-   PANEL_PASSWORD: "自己取一个密码"
    ```
 
 2. 运行 `docker compose up -d`。
-3. 在这个网段的设备上打开 `http://<主机 IP>:9180`。
+3. 在这个网段的设备上打开 `http://<主机 IP>:9180`。关机等操作用主机的 sudo 密码，也可以[另外设一个](#密码)。
 
 ## 更新
 
-打开页面时会到 ghcr.io 查有没有新版本，最多 6 小时查一次，也可以按 Check for updates（检查更新）。有新版本时按 Update to x.y.z（更新到 x.y.z），输入面板密码，几秒后页面会自动刷新。
+打开页面时会到 ghcr.io 查有没有新版本，最多 6 小时查一次，也可以按 Check for updates（检查更新）。有新版本时按 Update to x.y.z（更新到 x.y.z），输入密码，几秒后页面会自动刷新。
 
 这等于在主机上运行下面的命令，所以也可以自己运行：
 
@@ -57,7 +56,7 @@ docker compose pull && docker compose up -d
 不在网段里的设备会看到 403 和自己的 IP。
 
 - **防火墙**：主机开了 ufw 的话，还要放行这个网段，例如 `sudo ufw allow from 192.168.0.0/24 to any port 9180 proto tcp`。
-- **密码**：在家里的网络用 `http://` 打开时没有加密，面板密码和 WiFi 密码可能被同一个网络里的人看到。Tailscale 的两种方式都有加密。
+- **密码**：在家里的网络用 `http://` 打开时没有加密，输入的密码可能被同一个网络里的人看到。这样用的话最好另外设 `PANEL_PASSWORD`，不要输入 sudo 密码。Tailscale 的两种方式都有加密。
 - **换 WiFi**：不要用主机的 WiFi IP 打开再换，因为 IP 可能会变，页面连不回来就会恢复原来的网络。
 
 要用 HTTPS 的话，让 Tailscale 转发，每台机器运行一次：
@@ -68,18 +67,21 @@ sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 
 然后在 Tailscale 内打开 `https://<主机名>.<tailnet>.ts.net:9443`。证书只认名字，不能用 IP 打开。这种方式从本机转发进来，不受 `ALLOWED_NETWORKS` 限制，可以用 `ALLOWED_USERS` 限制账号。
 
-## 面板密码
+## 密码
 
-关机、重启、换 WiFi 和更新每次都要输入 `PANEL_PASSWORD`。没有设置的话只能看状态，这些按钮不能用。
+关机、重启、换 WiFi 和更新每次都要输入密码。连续输错 5 次，那台设备要等 1 分钟。
 
-- 至少 6 个字符。密码里有 `$` 要写成 `$$`，这是 docker compose 的规则。
-- 连续输错 5 次，那台设备要等 1 分钟。
-- 改密码：修改后运行 `docker compose up -d`。
-- 密码以明文保存在 compose 文件里，能登录主机的人看得到，所以不要用和其他地方相同的密码。
+| `PANEL_PASSWORD` | 要输入的密码 |
+|------|------|
+| 留空（默认） | 主机 `sudo` 组里任何一个账号的密码。在主机上改了密码会马上生效 |
+| 有设置 | 只认这个，sudo 密码不能用 |
+
+- **sudo 密码**：就算 sudo 设成免密，也要输入账号的密码。账号都没有密码时（例如只用 SSH 密钥登录的云镜像），这些按钮不能用，要用 `sudo passwd <账号>` 设一个，或者设 `PANEL_PASSWORD`。
+- **`PANEL_PASSWORD`**：至少 6 个字符，密码里有 `$` 要写成 `$$`，改完运行 `docker compose up -d`。它以明文保存在 compose 文件里，不要用和其他地方相同的密码。
 
 ## 设置页面
 
-按右上角的齿轮打开，不用面板密码。配色和端口改完要按保存，内容在主机的 `data/settings.json`，所以每台设备看到的一样。
+按右上角的齿轮打开，不用密码。配色和端口改完要按保存，内容在主机的 `data/settings.json`，所以每台设备看到的一样。
 
 - **语言**：默认英文，可以切换成中文，马上生效。记在浏览器里，每台设备分开。
 - **配色**：选一组预设，或者自己填主色和背景色。深色和浅色分开设。文字会看不清楚的颜色不能保存。
@@ -89,12 +91,12 @@ sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 
 ## 配置
 
-除了网段和面板密码，其他都可以不设。可以直接写在 `docker-compose.yml`，也可以把 `docker-compose.override.example.yml` 复制成 `docker-compose.override.yml`（已加入 `.gitignore`）再修改，`docker compose` 会自动合并。
+除了网段，其他都可以不设。可以直接写在 `docker-compose.yml`，也可以把 `docker-compose.override.example.yml` 复制成 `docker-compose.override.yml`（已加入 `.gitignore`）再修改，`docker compose` 会自动合并。
 
 | 变量 | 说明 |
 |------|------|
 | `ALLOWED_NETWORKS` | 可以直接打开的网段，见上面 |
-| `PANEL_PASSWORD` | 关机、重启、换 WiFi 和更新要输入的密码，见上面 |
+| `PANEL_PASSWORD` | 关机、重启、换 WiFi 和更新要输入的密码，留空就用 sudo 密码，见上面 |
 | `HOST_NAME` | 页面上显示的名称，默认用系统主机名 |
 | `LINKS` | 跳转链接，例如 `Dockge=https://a:5001,Cockpit=https://a:9090` |
 | `STOP_NOTE` | 关机会停掉的服务，显示在确认弹窗里 |
@@ -119,8 +121,9 @@ sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 
 ## 安全
 
-- 能打开页面的人都能看到状态，知道面板密码的人才能关机、换 WiFi 和更新。网段只填自己信任的，不要用 Funnel 或端口转发放到公网。
+- 能打开页面的人都能看到状态，知道密码的人才能关机、换 WiFi 和更新。网段只填自己信任的，不要用 Funnel 或端口转发放到公网。
 - 程序只提供关机、重启、切换 WiFi 和更新自己，并会拒绝其他网页发来的请求。
+- sudo 密码由主机自己的 `unix_chkpwd` 检查，面板不保存，也不会写进日志或命令行。
 - WiFi 密码由系统保存（NetworkManager 或 netplan），不会写进日志。
 - 容器能访问宿主机的 D-Bus 和 `/run`（包括 Docker），权限等于 root，不要在里面加其他程序。
 
@@ -139,7 +142,7 @@ Pi Zero 内存小，不要在上面编译。镜像是公开的，不要把密码
 
 ## API
 
-出错时返回 `{"error":{"en":"…","zh":"…"}}`。
+`panel_password` 是要输入的密码，没有设 `PANEL_PASSWORD` 时填 sudo 密码。出错时返回 `{"error":{"en":"…","zh":"…"}}`。
 
 - `GET /api/status`：主机数据
 - `GET /api/history?range=1h`：走势，`range` 可以是 `1h` 或 `24h`

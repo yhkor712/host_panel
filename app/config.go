@@ -27,7 +27,7 @@ type Config struct {
 	StopNote        string          // 关机会停掉哪些服务，显示在确认弹窗里
 	AllowedNetworks []netip.Prefix  // 可以直接打开的网段，本机总是可以
 	AllowedUsers    map[string]bool // 允许的 Tailscale 账号，空表示不检查
-	Password        string          // 面板密码，空表示不能关机、重启和换 WiFi
+	Password        string          // 面板密码，空表示用宿主机的 sudo 密码
 	DryRun          bool            // 测试模式：只记录，不执行关机和重启
 }
 

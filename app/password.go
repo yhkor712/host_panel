@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"errors"
 	"sync"
 	"time"
 )
@@ -14,7 +15,6 @@ const (
 )
 
 var (
-	errNoPassword       = Text{"PANEL_PASSWORD not set", "未设置 PANEL_PASSWORD"}
 	errWrongPassword    = Text{"Wrong panel password", "面板密码错误"}
 	errTooManyPasswords = Text{"Too many wrong attempts, try again in 1 minute", "错误次数过多，请 1 分钟后重试"}
 )
@@ -30,10 +30,8 @@ type wrongPasswords struct {
 	last  time.Time
 }
 
-func (g *passwordGuard) check(want, got, from string, now time.Time) error {
-	if want == "" {
-		return errNoPassword
-	}
+// verify 决定密码对不对。检查期间不放开锁，这样同时发很多请求也不能多试几次。
+func (g *passwordGuard) check(verify func(got string) error, got, from string, now time.Time) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for key, w := range g.wrong {
@@ -45,15 +43,26 @@ func (g *passwordGuard) check(want, got, from string, now time.Time) error {
 	if w.count >= maxWrongPasswords {
 		return errTooManyPasswords
 	}
-	// 先算摘要再比较，用时和内容、长度都无关
-	a, b := sha256.Sum256([]byte(want)), sha256.Sum256([]byte(got))
-	if subtle.ConstantTimeCompare(a[:], b[:]) == 1 {
+	err := verify(got)
+	switch {
+	case err == nil:
 		delete(g.wrong, from)
+	case errors.Is(err, errWrongPassword), errors.Is(err, errWrongSudoPassword):
+		if g.wrong == nil {
+			g.wrong = map[string]wrongPasswords{}
+		}
+		g.wrong[from] = wrongPasswords{count: w.count + 1, last: now}
+	}
+	return err
+}
+
+// isPassword 和 PANEL_PASSWORD 比较。先算摘要，用时和内容、长度都无关。
+func isPassword(want string) func(got string) error {
+	return func(got string) error {
+		a, b := sha256.Sum256([]byte(want)), sha256.Sum256([]byte(got))
+		if subtle.ConstantTimeCompare(a[:], b[:]) != 1 {
+			return errWrongPassword
+		}
 		return nil
 	}
-	if g.wrong == nil {
-		g.wrong = map[string]wrongPasswords{}
-	}
-	g.wrong[from] = wrongPasswords{count: w.count + 1, last: now}
-	return errWrongPassword
 }

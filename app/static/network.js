@@ -160,7 +160,7 @@ async function submitWifi(event) {
   const manual = wifiChoice.ssid === "";
   const ssid = manual ? $("wifiName").value : wifiChoice.ssid;
   if (!$("wifiPanelPassword").value) {
-    showWifiError(t("Enter the panel password"));
+    showWifiError(passwordMissing());
     $("wifiPanelPassword").focus();
     return;
   }

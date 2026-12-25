@@ -31,6 +31,7 @@ type server struct {
 	power    Power
 	wifi     wifiControl
 	password passwordGuard
+	sudo     hostPassword
 	update   updateControl
 	settings *settingsStore
 }
@@ -70,6 +71,7 @@ func main() {
 		history:  &History{},
 		wifi:     &WiFi{busSocket: busSocket, wpaDir: filepath.Join(cfg.HostDir, "run/wpa_supplicant")},
 		settings: openSettings(filepath.Join(cfg.DataDir, "settings.json")),
+		sudo:     newSudoPassword(busSocket),
 		update:   newUpdater(filepath.Join(cfg.HostDir, "run/docker.sock"), busSocket),
 	}
 	go s.history.run(s.monitor)
@@ -86,7 +88,11 @@ func main() {
 	}
 
 	if cfg.Password == "" {
-		log.Print("PANEL_PASSWORD not set: shutdown, reboot, WiFi and update are disabled")
+		if err := s.sudo.ready(); err != nil {
+			log.Printf("shutdown, reboot, WiFi and update are disabled: %v", err)
+		} else {
+			log.Print("PANEL_PASSWORD not set, using the sudo password")
+		}
 	}
 	log.Printf("Host Panel %s started: http://%s", version, localAddress(cfg.Listen))
 	if len(cfg.AllowedNetworks) > 0 {
@@ -224,14 +230,23 @@ func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 			powerErrors[action] = textOf(err)
 		}
 	}
+	// 要输入哪一种密码。空的表示都不能用，这时按钮停用
+	kind, passwordError := "panel", Text{}
+	if s.cfg.Password == "" {
+		kind = "sudo"
+		if err := s.sudo.ready(); err != nil {
+			kind, passwordError = "", textOf(err)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"links":        s.cfg.Links,
-		"stop_note":    s.cfg.StopNote,
-		"dry_run":      s.cfg.DryRun,
-		"password_set": s.cfg.Password != "",
-		"power_errors": powerErrors,
-		"hardware":     s.monitor.Hardware(),
-		"settings":     s.settings.get(),
+		"links":          s.cfg.Links,
+		"stop_note":      s.cfg.StopNote,
+		"dry_run":        s.cfg.DryRun,
+		"password_kind":  kind,
+		"password_error": passwordError,
+		"power_errors":   powerErrors,
+		"hardware":       s.monitor.Hardware(),
+		"settings":       s.settings.get(),
 	})
 }
 
@@ -360,9 +375,13 @@ func (s *server) handleCheckPassword(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// passwordOK 检查面板密码，不对时直接回应错误。
+// passwordOK 检查密码，不对时直接回应错误。设了 PANEL_PASSWORD 就只认它，没设才用 sudo 密码。
 func (s *server) passwordOK(w http.ResponseWriter, r *http.Request, password string) bool {
-	err := s.password.check(s.cfg.Password, password, who(r), time.Now())
+	verify := s.sudo.check
+	if s.cfg.Password != "" {
+		verify = isPassword(s.cfg.Password)
+	}
+	err := s.password.check(verify, password, who(r), time.Now())
 	if err == nil {
 		return true
 	}

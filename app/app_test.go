@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -61,9 +62,31 @@ func (f *fakeUpdate) Start() error { f.started++; return nil }
 
 const testPassword = "test-pass"
 
+// fakeSudo 是宿主机 sudo 账号的密码，空表示没有可用的账号
+type fakeSudo string
+
+const noSudo = fakeSudo("")
+
+func (f fakeSudo) ready() error {
+	if f == "" {
+		return errNoSudoPassword
+	}
+	return nil
+}
+
+func (f fakeSudo) check(password string) error {
+	if f == "" {
+		return errNoSudoPassword
+	}
+	if password != string(f) {
+		return errWrongSudoPassword
+	}
+	return nil
+}
+
 func request(t *testing.T, cfg Config, power Power, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: power, wifi: &fakeWiFi{}, update: &fakeUpdate{}, settings: &settingsStore{}}
+	s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: power, wifi: &fakeWiFi{}, update: &fakeUpdate{}, settings: &settingsStore{}, sudo: noSudo}
 	r := httptest.NewRequest(method, "https://panel.test"+path, strings.NewReader(body))
 	r.RemoteAddr = "127.0.0.1:1234" // 和 Tailscale Serve 转发进来时一样
 	for k, v := range headers {
@@ -130,22 +153,26 @@ func TestPassword(t *testing.T) {
 	}
 	for path, body := range bodies {
 		for _, c := range []struct {
-			set, got string
-			code     int
+			set  string
+			sudo fakeSudo
+			got  string
+			code int
 		}{
-			{testPassword, testPassword, 202}, {testPassword, "", 403}, {testPassword, "Test-pass", 403},
-			{testPassword, "test-pass ", 403}, {"密码密码密码", "密码密码密码", 202},
-			{"", "", 403}, {"", testPassword, 403}, // 没有设置密码时一律不行
+			{testPassword, noSudo, testPassword, 202}, {testPassword, noSudo, "", 403}, {testPassword, noSudo, "Test-pass", 403},
+			{testPassword, noSudo, "test-pass ", 403}, {"密码密码密码", noSudo, "密码密码密码", 202},
+			{"", noSudo, "", 403}, {"", noSudo, testPassword, 403}, // 两种密码都没有时一律不行
+			{"", "sudo-pass", "sudo-pass", 202}, {"", "sudo-pass", testPassword, 403}, {"", "sudo-pass", "", 403},
+			{testPassword, "sudo-pass", "sudo-pass", 403}, {testPassword, "sudo-pass", testPassword, 202}, // 设了就只认它
 		} {
 			power, wifi := &fakePower{}, &fakeWiFi{}
-			s := &server{cfg: Config{Password: c.set}, monitor: newMonitor(t.TempDir()), history: &History{}, power: power, wifi: wifi, update: &fakeUpdate{}, settings: &settingsStore{}}
+			s := &server{cfg: Config{Password: c.set}, monitor: newMonitor(t.TempDir()), history: &History{}, power: power, wifi: wifi, update: &fakeUpdate{}, settings: &settingsStore{}, sudo: c.sudo}
 			r := httptest.NewRequest("POST", "https://panel.test"+path, strings.NewReader(fmt.Sprintf(body, c.got)))
 			r.RemoteAddr = "127.0.0.1:1234"
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			s.routes().ServeHTTP(w, r)
 			if w.Code != c.code {
-				t.Errorf("%s 设为 %q，输入 %q：%d，应为 %d", path, c.set, c.got, w.Code, c.code)
+				t.Errorf("%s 设为 %q，sudo 是 %q，输入 %q：%d，应为 %d", path, c.set, c.sudo, c.got, w.Code, c.code)
 			}
 			if c.code != 202 && len(power.done)+len(wifi.connected) > 0 {
 				t.Errorf("%s 密码不对却执行了", path)
@@ -163,20 +190,39 @@ func TestPassword(t *testing.T) {
 }
 
 func TestPasswordLock(t *testing.T) {
+	for _, c := range []struct {
+		verify func(string) error
+		wrong  error
+	}{{isPassword(testPassword), errWrongPassword}, {fakeSudo(testPassword).check, errWrongSudoPassword}} {
+		testPasswordLock(t, c.verify, c.wrong)
+	}
+
+	// 没法验证时不算输错，恢复后马上能用
+	var g passwordGuard
+	broken := func(string) error { return cannotCheckSudo.because(errors.New("x")) }
+	for range maxWrongPasswords + 1 {
+		if err := g.check(broken, testPassword, "a", time.Now()); err == nil || errors.Is(err, errTooManyPasswords) {
+			t.Fatalf("得到 %v", err)
+		}
+	}
+}
+
+func testPasswordLock(t *testing.T, verify func(string) error, wrong error) {
+	t.Helper()
 	var g passwordGuard
 	now := time.Now()
 	try := func(from, got string, want error) {
 		t.Helper()
-		if err := g.check(testPassword, got, from, now); err != want {
+		if err := g.check(verify, got, from, now); err != want {
 			t.Errorf("%s 输入 %q：%v，应为 %v", from, got, err, want)
 		}
 	}
 	for range maxWrongPasswords - 1 {
-		try("a", "x", errWrongPassword)
+		try("a", "x", wrong)
 	}
 	try("a", testPassword, nil) // 输对后重新计算
 	for range maxWrongPasswords {
-		try("a", "x", errWrongPassword)
+		try("a", "x", wrong)
 	}
 	try("a", testPassword, errTooManyPasswords)
 	try("b", testPassword, nil) // 不影响其他人
@@ -485,7 +531,7 @@ func TestWiFiRequests(t *testing.T) {
 	const good = `{"ssid":"home","password":"12345678","panel_password":"test-pass"}`
 	json := map[string]string{"Content-Type": "application/json"}
 	do := func(cfg Config, wifi *fakeWiFi, path, body string, headers map[string]string) *httptest.ResponseRecorder {
-		s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: &fakePower{}, wifi: wifi, update: &fakeUpdate{}, settings: &settingsStore{}}
+		s := &server{cfg: cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: &fakePower{}, wifi: wifi, update: &fakeUpdate{}, settings: &settingsStore{}, sudo: noSudo}
 		r := httptest.NewRequest("POST", "https://panel.test"+path, strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:1234"
 		for k, v := range headers {
@@ -622,7 +668,7 @@ func TestUpdateRequests(t *testing.T) {
 		{"查看", "GET", "/api/update", "", Config{}, &fakeWiFi{}, "", 200, 0},
 	} {
 		update := &fakeUpdate{}
-		s := &server{cfg: c.cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: &fakePower{}, wifi: c.wifi, update: update, settings: &settingsStore{}}
+		s := &server{cfg: c.cfg, monitor: newMonitor(t.TempDir()), history: &History{}, power: &fakePower{}, wifi: c.wifi, update: update, settings: &settingsStore{}, sudo: noSudo}
 		r := httptest.NewRequest(c.method, "https://panel.test"+c.path, strings.NewReader(c.body))
 		r.RemoteAddr = "127.0.0.1:1234"
 		r.Header.Set("Content-Type", "application/json")
@@ -778,7 +824,7 @@ func TestUpdater(t *testing.T) {
 func TestSettings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	send := func(store *settingsStore, body, site string) int {
-		s := &server{monitor: newMonitor(t.TempDir()), history: &History{}, power: &fakePower{}, wifi: &fakeWiFi{}, update: &fakeUpdate{}, settings: store}
+		s := &server{monitor: newMonitor(t.TempDir()), history: &History{}, power: &fakePower{}, wifi: &fakeWiFi{}, update: &fakeUpdate{}, settings: store, sudo: noSudo}
 		r := httptest.NewRequest("POST", "https://panel.test/api/settings", strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:1234"
 		r.Header.Set("Content-Type", "application/json")
@@ -893,6 +939,104 @@ func TestPageLanguages(t *testing.T) {
 	for text := range known {
 		if !used[text] {
 			t.Errorf("没有用到：%q", text)
+		}
+	}
+}
+
+func TestSudoPassword(t *testing.T) {
+	for _, c := range []struct {
+		output string
+		err    error
+		check  error
+		ready  error
+	}{
+		{"ubuntu 0\n", nil, nil, errNoSudoPassword},
+		{"ubuntu 7\nme 0\n", nil, nil, errNoSudoPassword},
+		{"ubuntu 7\n", nil, errWrongSudoPassword, errNoSudoPassword},
+		{"ubuntu 9\nme 7\n", nil, errWrongSudoPassword, errNoSudoPassword},
+		// 没有 unix_chkpwd、没有账号、看不懂的输出都不能算对
+		{"/bin/sh: 1: unix_chkpwd: not found\nubuntu 127\n", nil, errNoSudoPassword, errNoSudoPassword},
+		{"", nil, errNoSudoPassword, errNoSudoPassword},
+		{"0\n", nil, errNoSudoPassword, errNoSudoPassword},
+		{"ubuntu 0\n", errors.New("x"), cannotCheckSudo, cannotCheckSudo},
+		{"ubuntu P 2026-02-10 0 99999 7 -1\n", nil, errNoSudoPassword, nil},
+		{"pi L 2026-02-10 0 99999 7 -1\nme P 2026-02-10 0 99999 7 -1\n", nil, errNoSudoPassword, nil},
+		{"pi L 2026-02-10 0 99999 7 -1\nme NP 2026-02-10 0 99999 7 -1\n", nil, errNoSudoPassword, errNoSudoPassword},
+		{"me P 2026-02-10 0 99999 7 -1\n", errors.New("x"), cannotCheckSudo, cannotCheckSudo},
+	} {
+		s := &sudoPassword{ask: func(string, string) (string, error) { return c.output, c.err }}
+		same := func(got, want error) bool {
+			var e explained
+			return got == want || errors.As(got, &e) && e.Text == want
+		}
+		if err := s.check("x"); !same(err, c.check) {
+			t.Errorf("%q 检查得到 %v，应为 %v", c.output, err, c.check)
+		}
+		if err := s.ready(); !same(err, c.ready) {
+			t.Errorf("%q 能不能用得到 %v，应为 %v", c.output, err, c.ready)
+		}
+	}
+	never := &sudoPassword{ask: func(string, string) (string, error) { t.Error("空密码不应该去问"); return "me 0", nil }}
+	if err := never.check(""); err != errWrongSudoPassword {
+		t.Errorf("空密码得到 %v", err)
+	}
+}
+
+// 用假的系统命令执行脚本，确认密码原样传到，而且不会出现在命令的参数里。
+func TestSudoScripts(t *testing.T) {
+	dir := t.TempDir()
+	const secret = `a b$HOME"c\d'%s*;#é密`
+	for name, script := range map[string]string{
+		"getent":      `echo "sudo:x:27:pi,me"`,
+		"passwd":      `echo "$2 P 2026-02-10 0 99999 7 -1"`,
+		"unix_chkpwd": `echo "$@" >> "$TEST_DIR/args"; cat > "$TEST_DIR/$1"; [ "$1" = me ] && [ "$2" = nonull ] || exit 7`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, script := range []string{listSudoUsers, checkSudoUsers} {
+		if strings.Contains(script, "${") || strings.Contains(script, "$$") {
+			t.Errorf("systemd 会改掉这个脚本：%s", script)
+		}
+	}
+	s := &sudoPassword{ask: func(input, script string) (string, error) {
+		c := exec.Command("/bin/sh", "-c", script)
+		c.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "TEST_DIR=" + dir}
+		c.Stdin = strings.NewReader(input)
+		output, err := c.CombinedOutput()
+		return string(output), err
+	}}
+	if err := s.ready(); err != nil {
+		t.Error(err)
+	}
+	if err := s.check(secret); err != nil {
+		t.Error(err)
+	}
+	for _, user := range []string{"pi", "me"} {
+		if got, _ := os.ReadFile(filepath.Join(dir, user)); string(got) != secret+"\x00" {
+			t.Errorf("%s 收到 %q", user, got)
+		}
+	}
+	if args, _ := os.ReadFile(filepath.Join(dir, "args")); string(args) != "pi nonull\nme nonull\n" {
+		t.Errorf("参数是 %q", args)
+	}
+}
+
+func TestPasswordKind(t *testing.T) {
+	for _, c := range []struct {
+		set  string
+		sudo fakeSudo
+		want string
+	}{
+		{testPassword, "sudo-pass", `"password_kind":"panel"`}, {"", "sudo-pass", `"password_kind":"sudo"`}, {"", noSudo, `"password_kind":""`},
+	} {
+		s := &server{cfg: Config{Password: c.set}, monitor: newMonitor(t.TempDir()), power: &fakePower{}, settings: &settingsStore{}, sudo: c.sudo}
+		w := httptest.NewRecorder()
+		s.handleInfo(w, nil)
+		if body := w.Body.String(); !strings.Contains(body, c.want) || strings.Contains(body, "-pass") ||
+			strings.Contains(body, errNoSudoPassword.EN) != (c.want == `"password_kind":""`) {
+			t.Errorf("得到 %s", body)
 		}
 	}
 }

@@ -40,7 +40,7 @@ const ZH = {
   "Test mode": "测试模式",
   "Reboot required": "需要重启以完成系统更新",
   "Low supply voltage": "供电电压过低",
-  "PANEL_PASSWORD not set, actions disabled": "未设置 PANEL_PASSWORD，操作已禁用",
+  "Actions disabled: {reason}": "操作已禁用：{reason}",
   "Can't reach the host": "无法连接主机",
   "Request failed ({code})": "请求失败（{code}）",
 
@@ -53,7 +53,9 @@ const ZH = {
   "Services will be interrupted": "重启期间服务中断",
   "Can't be powered on remotely": "关机后无法远程开机",
   "Panel password": "面板密码",
+  "sudo password": "sudo 密码",
   "Enter the panel password": "请输入面板密码",
+  "Enter the sudo password": "请输入 sudo 密码",
   "Cancel": "取消",
   "Rebooting {host}": "即将重启 {host}",
   "Shutting down {host}": "即将关闭 {host}",
