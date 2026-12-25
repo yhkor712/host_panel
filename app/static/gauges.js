@@ -166,10 +166,13 @@ function pointTime(seconds) {
 
 const TIME_STEPS = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800];
 
+// 大屏幕上字会放大，刻度之间也要隔开多一点
+const textSize = () => parseFloat(getComputedStyle($("axis")).fontSize);
+
 // timeTicks 在整点、整天这样的时间放刻度，两个之间至少隔开一段距离
 function timeTicks(width) {
   const span = axisTo - axisFrom;
-  const step = TIME_STEPS.find((s) => (s / span) * width >= 72) ?? span;
+  const step = TIME_STEPS.find((s) => (s / span) * width >= 6 * textSize()) ?? span;
   const zone = new Date(axisFrom * 1000).getTimezoneOffset() * 60;
   const ticks = [];
   for (let at = Math.ceil((axisFrom - zone) / step) * step + zone; at <= axisTo; at += step) ticks.push(at);
@@ -314,7 +317,8 @@ function drawChart(r, from, to) {
   if (shown.range && last[index] != null) root.append(svg("circle", { class: "chart-now", cx: x(last[0]), cy: y(last[index]), r: 3 }));
   // 数值刻度写在图里，盖在线上面
   if (known.length) {
-    const spots = [[high, 11], [low, height - 4], ...(height >= 64 ? [[middle, y(middle) + 4]] : [])];
+    const size = textSize();
+    const spots = [[high, size - 1], [low, height - 4], ...(height >= size * 5.3 ? [[middle, y(middle) + size / 3]] : [])];
     for (const [v, at] of spots) {
       if (v === 0) continue;
       const text = svg("text", { class: "chart-scale", x: 4, y: at });
