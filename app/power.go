@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"time"
 
@@ -29,7 +28,7 @@ func (l logind) call(method string, args []any, out ...any) error {
 	defer cancel()
 	conn, err := dbus.Connect("unix:path="+l.socket, dbus.WithContext(ctx))
 	if err != nil {
-		return fmt.Errorf("无法连接 D-Bus：%w", err)
+		return Text{"Can't reach D-Bus", "无法连接 D-Bus"}.because(err)
 	}
 	defer conn.Close()
 	return conn.Object("org.freedesktop.login1", "/org/freedesktop/login1").
@@ -43,7 +42,7 @@ func (l logind) Can(action string) error {
 		return err
 	}
 	if answer != "yes" {
-		return fmt.Errorf("系统拒绝（%s）", answer)
+		return Text{"Denied by the system (" + answer + ")", "系统拒绝（" + answer + "）"}
 	}
 	return nil
 }
@@ -58,6 +57,6 @@ type dryRun struct{}
 func (dryRun) Can(string) error { return nil }
 
 func (dryRun) Do(action string) error {
-	log.Printf("测试模式：收到 %s，没有执行", action)
+	log.Printf("test mode: %s received, not executed", action)
 	return nil
 }

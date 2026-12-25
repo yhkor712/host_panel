@@ -42,10 +42,10 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		Password:     getenv("PANEL_PASSWORD"),
 	}
 	if n := utf8.RuneCountInString(cfg.Password); n > 0 && n < minPasswordLength {
-		return cfg, fmt.Errorf("PANEL_PASSWORD 太短，至少要 %d 个字符", minPasswordLength)
+		return cfg, fmt.Errorf("PANEL_PASSWORD is too short, use at least %d characters", minPasswordLength)
 	}
 	if cfg.Password != strings.TrimSpace(cfg.Password) {
-		return cfg, fmt.Errorf("PANEL_PASSWORD 的开头和结尾不能是空格")
+		return cfg, fmt.Errorf("PANEL_PASSWORD can't start or end with a space")
 	}
 
 	links, err := parseLinks(getenv("LINKS"))
@@ -73,7 +73,7 @@ func loadConfig(getenv func(string) string) (Config, error) {
 	case "1", "true":
 		cfg.DryRun = true
 	default:
-		return cfg, fmt.Errorf("DRY_RUN 只能是 1 或 0，现在是 %q", v)
+		return cfg, fmt.Errorf("DRY_RUN must be 1 or 0, got %q", v)
 	}
 	return cfg, nil
 }
@@ -89,7 +89,7 @@ func parseLinks(raw string) ([]Link, error) {
 		name, target = strings.TrimSpace(name), strings.TrimSpace(target)
 		u, err := url.Parse(target)
 		if !ok || name == "" || err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return nil, fmt.Errorf("LINKS 格式不对：%q，应为 名称=https://地址", item)
+			return nil, fmt.Errorf("invalid LINKS item %q, use name=https://address", item)
 		}
 		links = append(links, Link{Name: name, URL: target})
 	}
@@ -108,7 +108,7 @@ func parseNetworks(raw string) ([]netip.Prefix, error) {
 			prefix, err = addr.Prefix(addr.BitLen())
 		}
 		if err != nil {
-			return nil, fmt.Errorf("ALLOWED_NETWORKS 格式不对：%q，应为 192.168.0.0/24 这种网段，或一个 IP", item)
+			return nil, fmt.Errorf("invalid ALLOWED_NETWORKS item %q, use a range like 192.168.0.0/24 or a single IP", item)
 		}
 		networks = append(networks, prefix.Masked())
 	}
@@ -126,11 +126,11 @@ func listenAddress(raw string, hasNetworks bool) (string, error) {
 	}
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil {
-		return "", fmt.Errorf("LISTEN 格式不对：%q，应为 地址:端口，例如 0.0.0.0:9180", listen)
+		return "", fmt.Errorf("invalid LISTEN %q, use address:port, for example 0.0.0.0:9180", listen)
 	}
 	ip := net.ParseIP(host)
 	if !hasNetworks && host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return "", fmt.Errorf("LISTEN 设为 %q 会对外开放，请同时用 ALLOWED_NETWORKS 设置允许的网段", listen)
+		return "", fmt.Errorf("LISTEN %q is open to other devices, set ALLOWED_NETWORKS as well", listen)
 	}
 	return listen, nil
 }

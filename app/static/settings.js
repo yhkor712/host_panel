@@ -1,26 +1,28 @@
 // 设置页面：配色，以及 Dockge 和 Cockpit 的端口。
 
 const PRESETS = [
-  { name: "默认", ...NO_COLORS },
-  { name: "青绿", dark: { accent: "#2bb8a6", background: "#0d1414" }, light: { accent: "#0f766e", background: "#f0f5f4" } },
-  { name: "森林", dark: { accent: "#5bb974", background: "#0f1410" }, light: { accent: "#2f7d32", background: "#f2f5f0" } },
-  { name: "紫藤", dark: { accent: "#9d8cff", background: "#12101b" }, light: { accent: "#6d45d9", background: "#f5f3fa" } },
-  { name: "玫瑰", dark: { accent: "#f07aa5", background: "#160f13" }, light: { accent: "#be185d", background: "#faf3f6" } },
-  { name: "石墨", dark: { accent: "#b4bcc8", background: "#101214" }, light: { accent: "#475569", background: "#f3f4f5" } },
+  { name: () => t("Default"), ...NO_COLORS },
+  { name: () => t("Teal"), dark: { accent: "#2bb8a6", background: "#0d1414" }, light: { accent: "#0f766e", background: "#f0f5f4" } },
+  { name: () => t("Forest"), dark: { accent: "#5bb974", background: "#0f1410" }, light: { accent: "#2f7d32", background: "#f2f5f0" } },
+  { name: () => t("Violet"), dark: { accent: "#9d8cff", background: "#12101b" }, light: { accent: "#6d45d9", background: "#f5f3fa" } },
+  { name: () => t("Rose"), dark: { accent: "#f07aa5", background: "#160f13" }, light: { accent: "#be185d", background: "#faf3f6" } },
+  { name: () => t("Graphite"), dark: { accent: "#b4bcc8", background: "#101214" }, light: { accent: "#475569", background: "#f3f4f5" } },
 ];
 const COLOR_FIELDS = ["accent", "background"];
 
 let draft = structuredClone(NO_COLORS); // 正在编辑的配色，还没有保存
 let settingsChanged = false;
+let settingsError = () => "";
 
 const settingsOpen = () => location.hash === "#settings";
 const currentTheme = () => document.documentElement.getAttribute("data-theme");
 const sameColors = (a, b) =>
   ["dark", "light"].every((theme) => COLOR_FIELDS.every((field) => a[theme][field] === b[theme][field]));
 
-function showSettingsError(text) {
-  $("settingsError").textContent = text;
-  $("settingsError").classList.toggle("hidden", !text);
+function showSettingsError(text = () => "") {
+  settingsError = text;
+  $("settingsError").textContent = text();
+  $("settingsError").classList.toggle("hidden", !text());
 }
 
 function renderPresets() {
@@ -34,7 +36,7 @@ function renderPresets() {
       swatch.className = "swatch";
       swatch.style.setProperty("--swatch-accent", accent || DEFAULT_COLORS[theme].accent);
       swatch.style.setProperty("--swatch-back", background || DEFAULT_COLORS[theme].background);
-      button.append(swatch, preset.name);
+      button.append(swatch, preset.name());
       button.setAttribute("aria-pressed", String(sameColors(preset, draft)));
       button.addEventListener("click", () => {
         draft = structuredClone({ dark: preset.dark, light: preset.light });
@@ -63,7 +65,7 @@ function changeColors() {
   settingsChanged = true;
   showColors(draft);
   renderColorFields();
-  showSettingsError(colorProblem(currentTheme(), draft[currentTheme()]));
+  showSettingsError(() => colorProblem(currentTheme(), draft[currentTheme()]));
 }
 
 function setColor(field, value) {
@@ -78,7 +80,7 @@ function fillSettings() {
   settingsChanged = false;
   for (const { key } of SERVICES) $(key).value = servicePort(key) || "";
   $("settingsSave").disabled = !infoLoaded;
-  showSettingsError("");
+  showSettingsError();
   renderColorFields();
 }
 
@@ -97,16 +99,15 @@ function showView() {
 async function saveSettings(event) {
   event.preventDefault();
   for (const theme of ["dark", "light"]) {
-    const problem = colorProblem(theme, draft[theme]);
-    if (problem) {
-      showSettingsError(problem);
+    if (colorProblem(theme, draft[theme])) {
+      showSettingsError(() => colorProblem(theme, draft[theme]));
       return;
     }
   }
   const next = { colors: draft };
   for (const { key } of SERVICES) next[key] = Number($(key).value) || 0;
   $("settingsSave").disabled = true;
-  showSettingsError("");
+  showSettingsError();
   try {
     await getJSON("/api/settings", {
       method: "POST",
@@ -116,9 +117,9 @@ async function saveSettings(event) {
     info.settings = structuredClone(next);
     settingsChanged = false;
     renderInfo();
-    showNotice("已保存", "info", true);
+    showNotice(() => t("Saved"), "info", true);
   } catch (err) {
-    showSettingsError(err instanceof TypeError || err.name === "TimeoutError" ? "无法连接主机" : err.message);
+    showSettingsError(() => pick(reasonOf(err)));
   } finally {
     $("settingsSave").disabled = false;
   }
@@ -141,5 +142,10 @@ for (const field of COLOR_FIELDS) {
   $(`${field}Text`).addEventListener("blur", renderColorFields);
 }
 document.addEventListener("themechange", () => { if (settingsOpen()) renderColorFields(); });
+document.addEventListener("langchange", () => {
+  if (!settingsOpen()) return;
+  renderColorFields();
+  showSettingsError(settingsError);
+});
 window.addEventListener("hashchange", showView);
 showView();

@@ -47,7 +47,7 @@ func startOnHost(ctx context.Context, conn *dbus.Conn, remain bool, program stri
 		Properties []property
 	}
 	properties := []property{
-		{"Description", dbus.MakeVariant("主机面板")},
+		{"Description", dbus.MakeVariant("Host Panel")},
 		{"Type", dbus.MakeVariant("oneshot")},
 		{"RemainAfterExit", dbus.MakeVariant(remain)},
 		{"ExecStart", dbus.MakeVariant([]command{{program, append([]string{program}, args...), false}})},
@@ -85,7 +85,8 @@ func waitOnHost(ctx context.Context, conn *dbus.Conn, unit, program string, args
 				return nil
 			}
 			_ = systemd.CallWithContext(ctx, systemdManager+".ResetFailedUnit", 0, unit).Err
-			return fmt.Errorf("%s %s 执行失败", filepath.Base(program), args[0])
+			command := filepath.Base(program) + " " + args[0]
+			return Text{command + " failed", command + " 执行失败"}
 		}
 		select {
 		case <-ctx.Done():

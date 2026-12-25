@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 )
@@ -46,14 +45,14 @@ type WiFiSwitch struct {
 type WiFiResult struct {
 	SSID  string `json:"ssid"`
 	OK    bool   `json:"ok"`
-	Error string `json:"error"`
-	Note  string `json:"note"` // 成功了，但有需要留意的事
+	Error Text   `json:"error,omitzero"`
+	Note  Text   `json:"note,omitzero"` // 成功了，但有需要留意的事
 }
 
 type WiFiState struct {
 	Available bool          `json:"available"`
-	Reason    string        `json:"reason"` // 不能设置的原因，没有 WiFi 网卡时为空
-	Note      string        `json:"note"`
+	Reason    Text          `json:"reason,omitzero"` // 不能设置的原因，没有 WiFi 网卡时为空
+	Note      Text          `json:"note,omitzero"`
 	Networks  []WiFiNetwork `json:"networks"`
 	Switching *WiFiSwitch   `json:"switching"`
 	Last      *WiFiResult   `json:"last"`
@@ -63,16 +62,16 @@ type WiFiState struct {
 type wifiBackend interface {
 	networks() ([]WiFiNetwork, error)
 	scan() error
-	note() string
+	note() Text
 	// start 做好随时能恢复的准备，但还不切换
 	start(req WiFiRequest, security string, useSaved bool) (wifiAttempt, error)
 }
 
 // wifiAttempt 是一次切换。
 type wifiAttempt interface {
-	connect() error        // 切换，等到连上才返回
-	keep() (string, error) // 保留新网络，可以带一句说明
-	undo() error           // 恢复原来的网络
+	connect() error      // 切换，等到连上才返回
+	keep() (Text, error) // 保留新网络，可以带一句说明
+	undo() error         // 恢复原来的网络
 }
 
 // WiFi 负责切换流程：先连上，页面确认后才保留，否则恢复。
@@ -87,15 +86,13 @@ type WiFi struct {
 }
 
 var (
-	errNotManaged = errors.New("未找到 NetworkManager 或 wpa_supplicant")
-	errNoWiFi     = errors.New("未检测到 WiFi 网卡")
-	errBusy       = errors.New("网络切换中")
+	errNotManaged = Text{"NetworkManager or wpa_supplicant not found", "未找到 NetworkManager 或 wpa_supplicant"}
+	errNoWiFi     = Text{"No WiFi adapter", "未检测到 WiFi 网卡"}
+	errBusy       = Text{"Network switch in progress", "网络切换中"}
 )
 
 // inputError 是用户填错的内容。
-type inputError struct{ message string }
-
-func (e inputError) Error() string { return e.message }
+type inputError struct{ Text }
 
 // backend 判断这台主机的 WiFi 由谁管理。
 func (w *WiFi) backend() (wifiBackend, error) {
@@ -124,7 +121,7 @@ func (w *WiFi) State() WiFiState {
 		}
 	}
 	if err != nil && !errors.Is(err, errNoWiFi) {
-		state.Reason = err.Error()
+		state.Reason = textOf(err)
 	}
 
 	w.mu.Lock()
@@ -161,14 +158,14 @@ type WiFiRequest struct {
 
 func (r WiFiRequest) validate() error {
 	if r.SSID == "" || len(r.SSID) > 32 {
-		return inputError{"网络名称长度应为 1–32 字节"}
+		return inputError{Text{"Network name must be 1–32 bytes", "网络名称长度应为 1–32 字节"}}
 	}
 	if n := len(r.Password); n > 0 && (n < 8 || n > 63) {
-		return inputError{"WiFi 密码长度应为 8–63 个字符"}
+		return inputError{Text{"WiFi password must be 8–63 characters", "WiFi 密码长度应为 8–63 个字符"}}
 	}
 	for _, c := range []byte(r.Password) {
 		if c < 0x20 || c > 0x7e {
-			return inputError{"WiFi 密码仅支持英文、数字和符号"}
+			return inputError{Text{"WiFi password can only use letters, digits and symbols", "WiFi 密码仅支持英文、数字和符号"}}
 		}
 	}
 	return nil
@@ -219,11 +216,11 @@ func choose(req WiFiRequest, networks []WiFiNetwork) (security string, useSaved 
 	}
 	switch {
 	case security == securityUnsupported:
-		return "", false, inputError{"不支持该加密方式"}
+		return "", false, inputError{Text{"Security type not supported", "不支持该加密方式"}}
 	case req.Password == "" && saved:
 		return security, true, nil
 	case req.Password == "" && security != securityOpen:
-		return "", false, inputError{"请输入 WiFi 密码"}
+		return "", false, inputError{Text{"Enter the WiFi password", "请输入 WiFi 密码"}}
 	}
 	return security, false, nil
 }
@@ -231,7 +228,7 @@ func choose(req WiFiRequest, networks []WiFiNetwork) (security string, useSaved 
 func (w *WiFi) run(attempt wifiAttempt, ssid string, deadline time.Time) {
 	time.Sleep(switchDelay)
 	if err := attempt.connect(); err != nil {
-		w.giveUp(attempt, ssid, err.Error())
+		w.giveUp(attempt, ssid, textOf(err))
 		return
 	}
 
@@ -242,11 +239,11 @@ func (w *WiFi) run(attempt wifiAttempt, ssid string, deadline time.Time) {
 	w.mu.Unlock()
 
 	time.Sleep(time.Until(deadline))
-	w.giveUp(attempt, ssid, "新网络下无法访问面板")
+	w.giveUp(attempt, ssid, Text{"Panel not reachable on the new network", "新网络下无法访问面板"})
 }
 
 // giveUp 恢复原来的网络。已经确认过的切换不受影响。
-func (w *WiFi) giveUp(attempt wifiAttempt, ssid, reason string) {
+func (w *WiFi) giveUp(attempt wifiAttempt, ssid string, reason Text) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.attempt != attempt {
@@ -254,9 +251,9 @@ func (w *WiFi) giveUp(attempt wifiAttempt, ssid, reason string) {
 	}
 	if err := attempt.undo(); err != nil {
 		// NetworkManager 到期会自己恢复，这时检查点已经不在，也会走到这里
-		log.Printf("恢复原来的网络时：%v", err)
+		log.Printf("restore the previous network: %v", err)
 	}
-	w.finish(WiFiResult{SSID: ssid, Error: reason + "，已恢复原网络"})
+	w.finish(WiFiResult{SSID: ssid, Error: Text{reason.EN + ", previous network restored", reason.ZH + "，已恢复原网络"}})
 }
 
 // Confirm 由页面在重新连上主机后调用，保留新网络。写配置要花点时间，所以在后台做。
@@ -264,7 +261,7 @@ func (w *WiFi) Confirm() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.attempt == nil || !w.switching.Connected {
-		return inputError{"没有待确认的切换"}
+		return inputError{Text{"No switch to confirm", "没有待确认的切换"}}
 	}
 	attempt, ssid := w.attempt, w.switching.SSID
 	w.attempt = nil // 到期时不再恢复
@@ -275,7 +272,7 @@ func (w *WiFi) Confirm() error {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if err != nil {
-			w.finish(WiFiResult{SSID: ssid, Error: "保存失败，将恢复原网络：" + err.Error()})
+			w.finish(WiFiResult{SSID: ssid, Error: textOf(Text{"Not saved, the previous network will be restored", "保存失败，将恢复原网络"}.because(err))})
 			return
 		}
 		w.finish(WiFiResult{SSID: ssid, OK: true, Note: note})
@@ -285,11 +282,13 @@ func (w *WiFi) Confirm() error {
 
 // finish 记下结果，调用时要持有锁。
 func (w *WiFi) finish(result WiFiResult) {
-	outcome := "成功"
+	outcome := "connected"
 	if !result.OK {
-		outcome = result.Error
+		outcome = result.Error.EN
+	} else if result.Note != (Text{}) {
+		outcome += ", " + result.Note.EN
 	}
-	log.Printf("切换 WiFi 到 %q：%s", result.SSID, strings.Trim(outcome+"。"+result.Note, "。"))
+	log.Printf("WiFi switch to %q: %s", result.SSID, outcome)
 	w.switching, w.attempt, w.last = nil, nil, &result
 }
 

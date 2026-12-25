@@ -51,7 +51,7 @@ type updateControl interface {
 }
 
 func main() {
-	healthcheck := flag.Bool("healthcheck", false, "检查服务是否正常，供 Docker 使用")
+	healthcheck := flag.Bool("healthcheck", false, "check whether the service is up, used by Docker")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags | log.LUTC)
 
@@ -75,22 +75,22 @@ func main() {
 	go s.history.run(s.monitor)
 	if cfg.DryRun {
 		s.power = dryRun{}
-		log.Print("测试模式：不会真的关机或重启")
+		log.Print("test mode: shutdown and reboot are not executed")
 	} else {
 		s.power = logind{socket: busSocket}
 	}
 	for action := range powerMethods {
 		if err := s.power.Can(action); err != nil {
-			log.Printf("%s 不可用：%v", action, err)
+			log.Printf("%s unavailable: %v", action, err)
 		}
 	}
 
 	if cfg.Password == "" {
-		log.Print("没有设置 PANEL_PASSWORD，所以不能关机、重启、换 WiFi 和更新")
+		log.Print("PANEL_PASSWORD not set: shutdown, reboot, WiFi and update are disabled")
 	}
-	log.Printf("主机面板 %s 已启动：http://%s", version, localAddress(cfg.Listen))
+	log.Printf("Host Panel %s started: http://%s", version, localAddress(cfg.Listen))
 	if len(cfg.AllowedNetworks) > 0 {
-		log.Printf("可以直接打开的网段：%v", cfg.AllowedNetworks)
+		log.Printf("allowed networks: %v", cfg.AllowedNetworks)
 	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
@@ -162,14 +162,14 @@ func (s *server) onlyAllowed(next http.Handler) http.Handler {
 		switch {
 		case client.IsLoopback():
 			if len(s.cfg.AllowedUsers) > 0 && !s.cfg.AllowedUsers[strings.ToLower(tailscaleUser(r))] {
-				http.Error(w, "Tailscale 账号无权限", http.StatusForbidden)
+				http.Error(w, "This Tailscale account is not allowed", http.StatusForbidden)
 				return
 			}
 		case !s.inAllowedNetwork(client):
-			http.Error(w, "IP "+client.String()+" 不在允许的网段（ALLOWED_NETWORKS）", http.StatusForbidden)
+			http.Error(w, "IP "+client.String()+" is not in ALLOWED_NETWORKS", http.StatusForbidden)
 			return
 		case !isLocalName(r.Host):
-			http.Error(w, "请使用 IP 或主机名访问", http.StatusForbidden)
+			http.Error(w, "Open this page with an IP or host name", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -218,10 +218,10 @@ func tailscaleUser(r *http.Request) string {
 }
 
 func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {
-	powerErrors := map[string]string{}
+	powerErrors := map[string]Text{}
 	for action := range powerMethods {
 		if err := s.power.Can(action); err != nil {
-			powerErrors[action] = err.Error()
+			powerErrors[action] = textOf(err)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -255,7 +255,7 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	case "24h":
 		writeJSON(w, http.StatusOK, s.history.view(time.Now(), 24*time.Hour, 5*time.Minute))
 	default:
-		writeError(w, http.StatusBadRequest, "range 只能是 1h 或 24h")
+		writeError(w, http.StatusBadRequest, Text{"range must be 1h or 24h", "range 仅支持 1h 和 24h"})
 	}
 }
 
@@ -280,9 +280,9 @@ func (s *server) handleWiFiConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 只记名称，密码不能写进日志
-	log.Printf("%s 请求连接 WiFi %q", who(r), body.SSID)
+	log.Printf("%s requested WiFi %q", who(r), body.SSID)
 	if s.cfg.DryRun {
-		writeError(w, http.StatusConflict, "测试模式：未切换 WiFi")
+		writeError(w, http.StatusConflict, Text{"Test mode: WiFi not switched", "测试模式：未切换 WiFi"})
 		return
 	}
 	finish(w, s.wifi.Connect(body.WiFiRequest))
@@ -301,17 +301,17 @@ func (s *server) handlePower(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := powerMethods[body.Action]; !ok {
-		writeError(w, http.StatusBadRequest, "仅支持 poweroff 和 reboot")
+		writeError(w, http.StatusBadRequest, Text{"Only poweroff and reboot are supported", "仅支持 poweroff 和 reboot"})
 		return
 	}
 	if !s.passwordOK(w, r, body.PanelPassword) {
 		return
 	}
 
-	log.Printf("%s 请求 %s", who(r), body.Action)
+	log.Printf("%s requested %s", who(r), body.Action)
 	err := s.power.Do(body.Action)
 	if err != nil {
-		log.Printf("%s 失败：%v", body.Action, err)
+		log.Printf("%s failed: %v", body.Action, err)
 	}
 	finish(w, err)
 }
@@ -339,10 +339,10 @@ func (s *server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) || !s.passwordOK(w, r, body.PanelPassword) {
 		return
 	}
-	log.Printf("%s 请求更新面板", who(r))
+	log.Printf("%s requested a panel update", who(r))
 	switch {
 	case s.cfg.DryRun:
-		writeError(w, http.StatusConflict, "测试模式：未更新")
+		writeError(w, http.StatusConflict, Text{"Test mode: not updated", "测试模式：未更新"})
 	case s.wifi.State().Switching != nil:
 		finish(w, errBusy) // 换掉程序后，就没有人负责恢复原来的 WiFi 了
 	default:
@@ -366,12 +366,12 @@ func (s *server) passwordOK(w http.ResponseWriter, r *http.Request, password str
 	if err == nil {
 		return true
 	}
-	log.Printf("%s：%v", who(r), err)
+	log.Printf("%s: %v", who(r), err)
 	code := http.StatusForbidden
 	if errors.Is(err, errTooManyPasswords) {
 		code = http.StatusTooManyRequests
 	}
-	writeError(w, code, err.Error())
+	writeError(w, code, textOf(err))
 	return false
 }
 
@@ -382,17 +382,17 @@ func who(r *http.Request) string {
 	if client := clientAddr(r); !client.IsLoopback() {
 		return client.String()
 	}
-	return "未知账号"
+	return "unknown account"
 }
 
 // readJSON 只接受 JSON，这样别的网页就不能用普通表单提交。
 func readJSON(w http.ResponseWriter, r *http.Request, into any) bool {
 	if kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); kind != "application/json" {
-		writeError(w, http.StatusUnsupportedMediaType, "仅接受 JSON")
+		writeError(w, http.StatusUnsupportedMediaType, Text{"Only JSON is accepted", "仅接受 JSON"})
 		return false
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(into); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式错误")
+		writeError(w, http.StatusBadRequest, Text{"Malformed request", "请求格式错误"})
 		return false
 	}
 	return true
@@ -405,12 +405,12 @@ func finish(w http.ResponseWriter, err error) {
 	case err == nil:
 		writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 	case errors.As(err, &invalid):
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, http.StatusBadRequest, textOf(err))
 	case errors.Is(err, errBusy), errors.Is(err, errNotManaged), errors.Is(err, errNoWiFi),
 		errors.Is(err, errUpdating), errors.Is(err, errNotCompose):
-		writeError(w, http.StatusConflict, err.Error())
+		writeError(w, http.StatusConflict, textOf(err))
 	default:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusInternalServerError, textOf(err))
 	}
 }
 
@@ -420,8 +420,8 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func writeError(w http.ResponseWriter, code int, message string) {
-	writeJSON(w, code, map[string]string{"error": message})
+func writeError(w http.ResponseWriter, code int, message Text) {
+	writeJSON(w, code, map[string]Text{"error": message})
 }
 
 func checkHealth(listen string) int {

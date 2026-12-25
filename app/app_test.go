@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -510,7 +512,7 @@ func TestWiFiRequests(t *testing.T) {
 	if len(wifi.connected) != 0 {
 		t.Error("不应该切换 WiFi")
 	}
-	for err, code := range map[error]int{errBusy: 409, errNotManaged: 409, inputError{"x"}: 400, errors.New("x"): 500} {
+	for err, code := range map[error]int{errBusy: 409, errNotManaged: 409, inputError{Text{"x", "x"}}: 400, errors.New("x"): 500} {
 		if w := do(Config{Password: testPassword}, &fakeWiFi{err: err}, "/api/wifi/connect", good, json); w.Code != code {
 			t.Errorf("%v 得到 %d，应为 %d", err, w.Code, code)
 		}
@@ -713,7 +715,7 @@ func TestUpdater(t *testing.T) {
 	ctx := context.Background()
 
 	u := create()
-	if s := u.Check(ctx, false); !s.Available || s.Latest != "99.0.0" || s.Error != "" {
+	if s := u.Check(ctx, false); !s.Available || s.Latest != "99.0.0" || s.Error != (Text{}) {
 		t.Errorf("有新版本时 %+v", s)
 	}
 	u.Check(ctx, false)
@@ -726,11 +728,11 @@ func TestUpdater(t *testing.T) {
 		t.Errorf("已是最新时 %+v", s)
 	}
 	latest = ""
-	if s := create().Check(ctx, false); s.Available || s.Error == "" {
+	if s := create().Check(ctx, false); s.Available || s.Error == (Text{}) {
 		t.Errorf("没有版本号时 %+v", s)
 	}
 	image = "host_panel:dev"
-	if s := create().Check(ctx, false); s.Error != errOtherImage.Error() {
+	if s := create().Check(ctx, false); s.Error != errOtherImage {
 		t.Errorf("本机编译的镜像 %+v", s)
 	}
 
@@ -750,13 +752,13 @@ func TestUpdater(t *testing.T) {
 	if err := u.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if s := finished(u); !strings.Contains(s.Error, "没有新镜像") || strings.Join(ran, "\n") != base+"pull|host_panel\n"+base+"up|--detach|host_panel" {
+	if s := finished(u); s.Error != (Text{"No new image", "没有新镜像"}) || strings.Join(ran, "\n") != base+"pull|host_panel\n"+base+"up|--detach|host_panel" {
 		t.Errorf("得到 %+v，执行了\n%s", s, strings.Join(ran, "\n"))
 	}
 	ran, fail["pull"] = nil, errors.New("x")
 	u = create()
 	u.Start()
-	if s := finished(u); !strings.Contains(s.Error, "镜像下载失败") || len(ran) != 1 {
+	if s := finished(u); !strings.HasPrefix(s.Error.EN, "Image download failed: ") || !strings.HasPrefix(s.Error.ZH, "镜像下载失败：") || len(ran) != 1 {
 		t.Errorf("下载失败时 %+v %v", s, ran)
 	}
 	u.state.Running = true
@@ -814,5 +816,83 @@ func TestSettings(t *testing.T) {
 	os.WriteFile(path, []byte(`{"dockge_port":`), 0o644)
 	if broken := openSettings(path).get(); broken.DockgePort != nil {
 		t.Errorf("文件坏掉时得到 %+v", broken)
+	}
+}
+
+func TestText(t *testing.T) {
+	inner := Text{"No new image", "没有新镜像"}
+	err := Text{"Update failed", "更新失败"}.because(Text{"Download failed", "下载失败"}.because(inner))
+	if got := textOf(err); got != (Text{"Update failed: Download failed: No new image", "更新失败：下载失败：没有新镜像"}) {
+		t.Errorf("得到 %+v", got)
+	}
+	if !errors.Is(err, inner) || err.Error() != textOf(err).EN {
+		t.Errorf("得到 %v", err)
+	}
+	if got := textOf(errors.New("permission denied")); got != (Text{"permission denied", "permission denied"}) {
+		t.Errorf("系统给的错误 %+v", got)
+	}
+
+	w := request(t, Config{Password: testPassword}, &fakePower{}, "POST", "/api/check-password",
+		`{"panel_password":"x"}`, map[string]string{"Content-Type": "application/json"})
+	if want := `{"error":{"en":"Wrong panel password","zh":"面板密码错误"}}`; strings.TrimSpace(w.Body.String()) != want {
+		t.Errorf("得到 %s", w.Body)
+	}
+	// 没有错误时不返回这一项，页面靠这个判断
+	if data, _ := json.Marshal(UpdateState{}); strings.Contains(string(data), "error") {
+		t.Errorf("得到 %s", data)
+	}
+}
+
+// 页面上的每句英文都要有中文对照，对照表里也不留没用到的。
+func TestPageLanguages(t *testing.T) {
+	han := regexp.MustCompile(`\p{Han}.*`)
+	comment := regexp.MustCompile(`(?s:/\*.*?\*/)|(?m:(^|\s)//.*$)`)
+	uses := []*regexp.Regexp{
+		regexp.MustCompile(`\b(?:t|both)\("([^"]*)"`),
+		regexp.MustCompile(`data-t(?:="")?>([^<]*)<`),
+		regexp.MustCompile(`aria-label="([^"]*)" data-t-label`),
+	}
+	used, known := map[string]bool{}, map[string]bool{}
+	files, _ := filepath.Glob("static/*")
+	for _, file := range files {
+		ext := filepath.Ext(file)
+		if ext != ".js" && ext != ".html" && ext != ".json" {
+			continue
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file == "static/lang.js" {
+			for _, m := range regexp.MustCompile(`(?m)^  "([^"]*)":`).FindAllStringSubmatch(string(data), -1) {
+				known[m[1]] = true
+			}
+			continue
+		}
+		text := string(data)
+		if ext == ".js" {
+			text = comment.ReplaceAllString(text, "")
+		}
+		if left := han.FindString(strings.ReplaceAll(text, ">中文<", "")); left != "" {
+			t.Errorf("%s 里还有中文：%s", file, left)
+		}
+		for _, use := range uses {
+			for _, m := range use.FindAllStringSubmatch(text, -1) {
+				used[m[1]] = true
+			}
+		}
+	}
+	if len(known) < 100 || len(used) < 100 {
+		t.Fatalf("只找到 %d 句对照、%d 句文字", len(known), len(used))
+	}
+	for text := range used {
+		if !known[text] {
+			t.Errorf("没有中文对照：%q", text)
+		}
+	}
+	for text := range known {
+		if !used[text] {
+			t.Errorf("没有用到：%q", text)
+		}
 	}
 }

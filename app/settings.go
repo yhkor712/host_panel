@@ -33,20 +33,20 @@ var colorPattern = regexp.MustCompile(`^(#[0-9a-f]{6})?$`)
 func (s Settings) validate() error {
 	for _, port := range []*int{s.DockgePort, s.CockpitPort} {
 		if port != nil && (*port < 0 || *port > 65535) {
-			return inputError{"端口范围为 1–65535"}
+			return inputError{Text{"Ports must be 1–65535", "端口范围为 1–65535"}}
 		}
 	}
 	for _, c := range []ThemeColors{s.Colors.Dark, s.Colors.Light} {
 		if !colorPattern.MatchString(c.Accent) || !colorPattern.MatchString(c.Background) {
-			return inputError{"颜色格式应为 #RRGGBB"}
+			return inputError{Text{"Colors must be in #RRGGBB format", "颜色格式应为 #RRGGBB"}}
 		}
 	}
 	return nil
 }
 
 var (
-	errCannotSave  = errors.New("无法保存：docker-compose.yml 未挂载 ./data:/data")
-	errDataNoWrite = errors.New("无法保存：data 目录不可写，请运行 sudo chown root data")
+	errCannotSave  = Text{"Can't save: ./data:/data is not mounted in docker-compose.yml", "无法保存：docker-compose.yml 未挂载 ./data:/data"}
+	errDataNoWrite = Text{"Can't save: data folder is not writable, run sudo chown root data", "无法保存：data 目录不可写，请运行 sudo chown root data"}
 )
 
 type settingsStore struct {
@@ -69,7 +69,7 @@ func openSettings(path string) *settingsStore {
 		}
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		log.Printf("读不了设置，先用默认值：%v", err)
+		log.Printf("cannot read settings, using defaults: %v", err)
 	}
 	return store
 }
@@ -96,7 +96,7 @@ func (s *settingsStore) save(next Settings) error {
 		err = os.Rename(temporary, s.path)
 	}
 	if err != nil {
-		log.Printf("保存设置：%v", err)
+		log.Printf("save settings: %v", err)
 		if errors.Is(err, fs.ErrPermission) {
 			return errDataNoWrite
 		}

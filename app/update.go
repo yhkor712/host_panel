@@ -4,7 +4,6 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -39,7 +38,7 @@ type UpdateState struct {
 	Latest    string `json:"latest"` // 没查到时为空
 	Available bool   `json:"available"`
 	Running   bool   `json:"running"`
-	Error     string `json:"error"`
+	Error     Text   `json:"error,omitzero"`
 }
 
 // Updater 检查和安装新镜像。安装等同于在主机上执行 docker compose pull 和 up -d。
@@ -64,7 +63,7 @@ func newUpdater(dockerSocket, busSocket string) *Updater {
 		compose: func(ctx context.Context, last bool, args []string) error {
 			conn, err := dbus.Connect("unix:path="+busSocket, dbus.WithContext(ctx))
 			if err != nil {
-				return fmt.Errorf("无法连接 D-Bus：%w", err)
+				return Text{"Can't reach D-Bus", "无法连接 D-Bus"}.because(err)
 			}
 			defer conn.Close()
 			const docker = "/usr/bin/docker"
@@ -97,7 +96,7 @@ func (u *Updater) Check(ctx context.Context, force bool) UpdateState {
 	wait := checkEvery
 	if force {
 		wait = recheckAfter
-	} else if state.Error != "" {
+	} else if state.Error != (Text{}) {
 		wait = retryEvery
 	}
 	if state.Running || age < wait {
@@ -113,8 +112,8 @@ func (u *Updater) Check(ctx context.Context, force bool) UpdateState {
 	u.checked = time.Now()
 	u.state = UpdateState{Latest: latest, Available: newer(latest, version)}
 	if err != nil {
-		u.state.Error = err.Error()
-		log.Printf("检查更新：%v", err)
+		u.state.Error = textOf(err)
+		log.Printf("check for updates: %v", err)
 	}
 	return u.state
 }
@@ -134,16 +133,16 @@ func (u *Updater) Start() error {
 	if u.state.Running {
 		return errUpdating
 	}
-	u.state.Running, u.state.Error = true, ""
+	u.state.Running, u.state.Error = true, Text{}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		err := u.install(ctx, base, service)
-		log.Printf("没有更新：%v", err)
+		log.Printf("not updated: %v", err)
 		u.mu.Lock()
 		defer u.mu.Unlock()
-		u.state.Running, u.state.Error = false, err.Error()
+		u.state.Running, u.state.Error = false, textOf(err)
 	}()
 	return nil
 }
@@ -151,19 +150,19 @@ func (u *Updater) Start() error {
 func (u *Updater) install(ctx context.Context, base []string, service string) error {
 	args := func(more ...string) []string { return append(append([]string{}, base...), more...) }
 	if err := u.compose(ctx, false, args("pull", service)); err != nil {
-		return fmt.Errorf("镜像下载失败：%w", err)
+		return Text{"Image download failed", "镜像下载失败"}.because(err)
 	}
-	log.Print("新镜像已下载，正在换上")
+	log.Print("new image downloaded, starting it")
 	if err := u.compose(ctx, true, args("up", "--detach", service)); err != nil {
-		return fmt.Errorf("镜像启动失败：%w", err)
+		return Text{"Image failed to start", "镜像启动失败"}.because(err)
 	}
-	return errors.New("没有新镜像")
+	return Text{"No new image", "没有新镜像"}
 }
 
 var (
-	errUpdating   = errors.New("更新进行中")
-	errNotCompose = errors.New("仅支持 docker compose 部署")
-	errOtherImage = errors.New("非 " + registryHost + " 镜像，无法检查更新")
+	errUpdating   = Text{"Update in progress", "更新进行中"}
+	errNotCompose = Text{"Only docker compose installs are supported", "仅支持 docker compose 部署"}
+	errOtherImage = Text{"Can't check for updates, image is not from " + registryHost, "非 " + registryHost + " 镜像，无法检查更新"}
 )
 
 // panelContainer 是运行这个程序的容器。
@@ -191,11 +190,11 @@ func (u *Updater) self() (panelContainer, error) {
 	}}
 	resp, err := client.Get("http://docker/containers/" + string(id[1]) + "/json")
 	if err != nil {
-		return c, errors.New("无法连接 Docker")
+		return c, Text{"Can't reach Docker", "无法连接 Docker"}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return c, fmt.Errorf("Docker 返回 %d", resp.StatusCode)
+		return c, badStatus("Docker", resp.StatusCode)
 	}
 	return c, json.NewDecoder(resp.Body).Decode(&c)
 }
@@ -249,7 +248,7 @@ func (u *Updater) latest(ctx context.Context) (string, error) {
 	}
 	latest := index.Annotations["org.opencontainers.image.version"]
 	if _, ok := versionNumbers(latest); !ok {
-		return "", errors.New("镜像缺少版本号")
+		return "", Text{"Image has no version number", "镜像缺少版本号"}
 	}
 	return latest, nil
 }
@@ -265,14 +264,18 @@ func (u *Updater) fetch(ctx context.Context, path, token string, into any) error
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		log.Printf("连接 %s：%v", registryHost, err)
-		return errors.New("无法连接 " + registryHost)
+		log.Printf("connect to %s: %v", registryHost, err)
+		return Text{"Can't reach " + registryHost, "无法连接 " + registryHost}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s 返回 %d", registryHost, resp.StatusCode)
+		return badStatus(registryHost, resp.StatusCode)
 	}
 	return json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 1<<20)).Decode(into)
+}
+
+func badStatus(server string, code int) error {
+	return Text{fmt.Sprintf("%s returned %d", server, code), fmt.Sprintf("%s 返回 %d", server, code)}
 }
 
 func versionNumbers(v string) (n [3]int, ok bool) {

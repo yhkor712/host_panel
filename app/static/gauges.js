@@ -2,7 +2,7 @@
 // 指到曲线上某个时间，所有行一起变成那个时间的数值。
 
 const CHART_HEIGHT = 48;
-const LEVEL_TEXT = { warning: "偏高", critical: "过高" };
+const LEVEL_TEXT = { warning: () => t("High"), critical: () => t("Critical") };
 const percentText = (v) => [String(Math.round(v)), "%"];
 const degreeText = (v) => [String(Math.round(v)), "°C"];
 const speedText = (v) => {
@@ -10,39 +10,41 @@ const speedText = (v) => {
   return [number, `${unit}/s`];
 };
 
+const coresText = (count) => (count === 1 ? t("1 core") : t("{count} cores", { count: count ?? "?" }));
+
 // warning / critical 是提醒的界线；树莓派约 80°C 开始降频
 const GAUGES = [
   {
-    label: "CPU", format: percentText, min: 0, max: 100, warning: 85, critical: 95,
+    label: () => t("CPU"), format: percentText, min: 0, max: 100, warning: 85, critical: 95,
     now: (s) => s.cpu_percent,
     notes: (s) => [
-      `${info.hardware?.cores ?? "?"} 核${s.cpu_mhz == null ? "" : `，${(s.cpu_mhz / 1000).toFixed(1)} GHz`}`,
-      s.load1 != null && `负载 ${s.load1.toFixed(2)}`,
+      joinText([coresText(info.hardware?.cores), s.cpu_mhz != null && `${(s.cpu_mhz / 1000).toFixed(1)} GHz`]),
+      s.load1 != null && t("Load {load}", { load: s.load1.toFixed(2) }),
     ],
   },
   {
-    label: "内存", format: percentText, min: 0, max: 100, warning: 80, critical: 90,
+    label: () => t("Memory"), format: percentText, min: 0, max: 100, warning: 80, critical: 90,
     now: (s) => s.memory?.percent,
-    notes: (s) => [usageText(s.memory), s.swap && `交换分区 ${usageText(s.swap)}`],
+    notes: (s) => [usageText(s.memory), s.swap && t("Swap {usage}", { usage: usageText(s.swap) })],
   },
   {
-    label: "温度", format: degreeText, min: 30, max: 90, warning: 70, critical: 80,
+    label: () => t("Temp"), format: degreeText, min: 30, max: 90, warning: 70, critical: 80,
     now: (s) => s.temperature,
-    notes: (s) => [s.fan_rpm != null && (s.fan_rpm > 0 ? `风扇 ${Math.round(s.fan_rpm)} RPM` : "风扇停转")],
+    notes: (s) => [s.fan_rpm != null && (s.fan_rpm > 0 ? t("Fan {speed} RPM", { speed: Math.round(s.fan_rpm) }) : t("Fan stopped"))],
   },
   {
-    label: "下载", format: speedText, min: 0, max: 10240,
+    label: () => t("Download"), format: speedText, min: 0, max: 10240,
     now: (s) => s.network?.rx_per_sec,
-    notes: (s) => [s.network && `累计 ${sizeText(s.network.rx_total)}`],
+    notes: (s) => [s.network && t("Total {size}", { size: sizeText(s.network.rx_total) })],
   },
   {
-    label: "上传", format: speedText, min: 0, max: 10240,
+    label: () => t("Upload"), format: speedText, min: 0, max: 10240,
     now: (s) => s.network?.tx_per_sec,
-    notes: (s) => [s.network && `累计 ${sizeText(s.network.tx_total)}`],
+    notes: (s) => [s.network && t("Total {size}", { size: sizeText(s.network.tx_total) })],
   },
   {
     // 硬盘变化很慢，用用量条代替走势
-    label: "硬盘", format: percentText, bar: true, warning: 80, critical: 90,
+    label: () => t("Disk"), format: percentText, bar: true, warning: 80, critical: 90,
     now: (s) => s.disk?.percent,
     notes: (s) => [usageText(s.disk), s.ssd_temperature != null && `SSD ${Math.round(s.ssd_temperature)}°C`],
   },
@@ -58,24 +60,23 @@ const gaugeRows = GAUGES.map((gauge) => {
   const row = document.createElement("div");
   row.className = "gauge";
   row.innerHTML = `
-    <div class="gauge-name"><span class="gauge-label">${gauge.label}</span><span class="gauge-notes"></span></div>
+    <div class="gauge-name"><span class="gauge-label"></span><span class="gauge-notes"></span></div>
     <div class="gauge-now"><span class="gauge-number">—</span><span class="gauge-unit"></span><span class="gauge-level"></span></div>
     <div class="${gauge.bar ? "gauge-bar" : "gauge-chart"}">${gauge.bar ? '<div class="fill"></div>' : ""}</div>
     <div class="gauge-range"></div>`;
   $("gauges").append(row);
   const find = (name) => row.querySelector(`.gauge-${name}`);
   return {
-    gauge, row, notes: find("notes"), number: find("number"), unit: find("unit"), level: find("level"),
+    gauge, row, label: find("label"), notes: find("notes"), number: find("number"), unit: find("unit"), level: find("level"),
     range: find("range"), chart: find("chart"), bar: find("bar"), scale: null,
   };
 });
 const chartRows = gaugeRows.filter((r) => r.chart);
 // 时间轴紧跟在曲线后面，硬盘没有曲线，排在时间轴下面
 $("gauges").insertBefore($("axis"), gaugeRows.find((r) => r.bar).row);
-for (const { gauge, bar } of gaugeRows) {
+for (const { bar } of gaugeRows) {
   if (!bar) continue;
   bar.setAttribute("role", "meter");
-  bar.setAttribute("aria-label", gauge.label);
   bar.setAttribute("aria-valuemin", "0");
   bar.setAttribute("aria-valuemax", "100");
 }
@@ -93,11 +94,12 @@ function renderGauges() {
     const [number, unit] = known ? gauge.format(value) : ["—", ""];
 
     r.row.dataset.level = level;
+    r.label.textContent = gauge.label();
     r.number.textContent = number;
     r.unit.textContent = unit;
-    r.level.textContent = LEVEL_TEXT[level] ?? "";
+    r.level.textContent = LEVEL_TEXT[level]?.() ?? "";
     if (status) {
-      const notes = gauge.now(status) == null ? ["无数据"] : gauge.notes(status).filter(Boolean);
+      const notes = gauge.now(status) == null ? [t("No data")] : gauge.notes(status).filter(Boolean);
       r.notes.replaceChildren(
         ...notes.map((text) => {
           const span = document.createElement("span");
@@ -107,6 +109,7 @@ function renderGauges() {
       );
     }
     if (r.bar) {
+      r.bar.setAttribute("aria-label", gauge.label());
       r.bar.querySelector(".fill").style.width = `${known ? Math.min(Math.max(value, 0), 100) : 0}%`;
       if (known) r.bar.setAttribute("aria-valuenow", Math.round(value));
     }
@@ -116,7 +119,7 @@ function renderGauges() {
 /* ---------- 走势 ---------- */
 
 const clock = (seconds) =>
-  new Date(seconds * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  new Date(seconds * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
 function svg(tag, attrs) {
   const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -129,7 +132,7 @@ const chartReady = () => chartData !== null && chartData.points.length >= 2;
 function drawCharts() {
   if (!chartData) return;
   if (!chartReady()) {
-    $("axis").textContent = "正在收集数据";
+    $("axis").textContent = t("Collecting data");
     return;
   }
   // 刚开始记录时不显示一大片空白，但至少显示 10 分钟
@@ -160,8 +163,11 @@ function drawChart(r, index, from, to) {
   const y = (v) => CHART_HEIGHT - 1 - ((v - low) / (high - low)) * (CHART_HEIGHT - 2);
   const text = (v) => gauge.format(v).join(gauge.format === speedText ? " " : "");
 
+  const summary = known.length
+    ? [t("Max {value}", { value: text(max[index]) }), t("Avg {value}", { value: text(average[index]) })]
+    : [];
   range.replaceChildren(
-    ...(known.length ? [`最高 ${text(max[index])}`, `平均 ${text(average[index])}`] : []).map((line) => {
+    ...summary.map((line) => {
       const span = document.createElement("span");
       span.textContent = line;
       return span;
@@ -170,7 +176,7 @@ function drawChart(r, index, from, to) {
 
   const root = svg("svg", {
     width, height: CHART_HEIGHT, viewBox: `0 0 ${width} ${CHART_HEIGHT}`, role: "img",
-    "aria-label": `${gauge.label}走势，${range.innerText.replace("\n", "，") || "无数据"}`,
+    "aria-label": t("{name} trend: {summary}", { name: gauge.label(), summary: joinText(summary) || t("No data") }),
   });
   for (const lineY of [0.5, CHART_HEIGHT - 0.5]) {
     root.append(svg("line", { class: "chart-grid", x1: 0, x2: width, y1: lineY, y2: lineY }));
@@ -284,9 +290,6 @@ for (const button of document.querySelectorAll("[data-range]")) {
 $("gauges").addEventListener("pointermove", pickPoint);
 $("gauges").addEventListener("pointerdown", pickPoint);
 $("gauges").addEventListener("pointerleave", () => cursor !== null && moveCursor(null));
-$("gauges").tabIndex = 0;
-$("gauges").setAttribute("role", "group");
-$("gauges").setAttribute("aria-label", "运行状态，左右方向键查看历史数值");
 $("gauges").addEventListener("keydown", (event) => {
   const move = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
   if (!move || !chartReady()) return;
@@ -296,6 +299,11 @@ $("gauges").addEventListener("keydown", (event) => {
 });
 $("gauges").addEventListener("blur", () => cursor !== null && moveCursor(null));
 new ResizeObserver(drawCharts).observe($("gauges"));
+document.addEventListener("langchange", () => {
+  renderGauges();
+  drawCharts();
+});
+renderGauges();
 
 // 主机每分钟记一次，所以这里也每分钟取一次
 onRefresh.push((online) => {

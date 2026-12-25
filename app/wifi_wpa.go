@@ -76,13 +76,13 @@ func (b wpaBackend) do(command string) error {
 	}
 	if err != nil {
 		name, _, _ := strings.Cut(command, " ")
-		return fmt.Errorf("wpa_supplicant %s：%w", name, err)
+		return fmt.Errorf("wpa_supplicant %s: %w", name, err)
 	}
 	return nil
 }
 
-func (wpaBackend) note() string {
-	return "主机重启后，可能连接其他已保存的网络"
+func (wpaBackend) note() Text {
+	return Text{"May join another saved network after a reboot", "主机重启后，可能连接其他已保存的网络"}
 }
 
 func (b wpaBackend) scan() error {
@@ -90,7 +90,7 @@ func (b wpaBackend) scan() error {
 	if err != nil || answer == "OK" || answer == "FAIL-BUSY" {
 		return err
 	}
-	return errors.New("扫描失败：" + answer)
+	return Text{"Scan failed: " + answer, "扫描失败：" + answer}
 }
 
 func (b wpaBackend) networks() ([]WiFiNetwork, error) {
@@ -207,7 +207,7 @@ func (b wpaBackend) status() (map[string]string, error) {
 func (b wpaBackend) start(req WiFiRequest, security string, useSaved bool) (wifiAttempt, error) {
 	if security == securitySAE && strings.ContainsAny(req.Password, `"#\`) {
 		// netplan 不会转义这些字符，写进去会让整个 WiFi 配置失效
-		return nil, inputError{`WPA3 密码不支持 " # \`}
+		return nil, inputError{Text{`WPA3 passwords can't contain " # \`, `WPA3 密码不支持 " # \`}}
 	}
 	status, err := b.status()
 	if err != nil {
@@ -242,7 +242,7 @@ func (a *wpaAttempt) connect() error {
 			return err
 		}
 		if _, err := strconv.Atoi(id); err != nil {
-			return errors.New("添加网络失败：" + id)
+			return Text{"Can't add the network: " + id, "添加网络失败：" + id}
 		}
 		for _, setting := range a.settings() {
 			if err := b.do("SET_NETWORK " + id + " " + setting); err != nil {
@@ -284,7 +284,7 @@ func (a *wpaAttempt) selectAndWait(id string) error {
 		if status["wpa_state"] != "COMPLETED" || status["id"] != id {
 			settled = time.Time{}
 			if text, _ := b.ask("LIST_NETWORKS"); wrongPassword(text, id) {
-				return errors.New("密码可能有误")
+				return Text{"Password may be wrong", "密码可能有误"}
 			}
 			continue
 		}
@@ -298,9 +298,9 @@ func (a *wpaAttempt) selectAndWait(id string) error {
 		}
 	}
 	if associated {
-		return errors.New("无法获取 IP 地址")
+		return Text{"No IP address received", "无法获取 IP 地址"}
 	}
-	return errors.New("未找到该网络或信号过弱")
+	return Text{"Network not found or signal too weak", "未找到该网络或信号过弱"}
 }
 
 // wrongPassword 看 wpa_supplicant 是不是因为验证失败暂停了这个网络。
@@ -325,29 +325,30 @@ func (a *wpaAttempt) undo() error {
 	return a.backend.do("REASSOCIATE")
 }
 
-func (a *wpaAttempt) keep() (string, error) {
+func (a *wpaAttempt) keep() (Text, error) {
 	if a.useSaved {
-		return "", nil
+		return Text{}, nil
 	}
-	const notSaved = "未保存，主机重启后将恢复原网络："
+	notSaved := Text{"Not saved, the previous network returns after a host reboot", "未保存，主机重启后将恢复原网络"}
 	if err := a.writeNetplan(a.accessPoint()); err != nil {
-		return notSaved + err.Error(), nil
+		return textOf(notSaved.because(err)), nil
 	}
 	// 让 wpa_supplicant 读一次新配置。读不了就撤销，否则下次开机整个 WiFi 都会连不上
 	if err := a.backend.do("RECONFIGURE"); err != nil {
 		if undoErr := a.writeNetplan(nil); undoErr != nil {
-			err = fmt.Errorf("%w；撤销失败：%v", err, undoErr)
+			e, u := textOf(err), textOf(undoErr)
+			err = Text{e.EN + "; undo failed: " + u.EN, e.ZH + "；撤销失败：" + u.ZH}
 		}
-		return notSaved + err.Error(), nil
+		return textOf(notSaved.because(err)), nil
 	}
 	saved, err := a.backend.saved()
 	if err == nil {
 		err = a.selectAndWait(saved[a.req.SSID])
 	}
 	if err != nil {
-		return "已保存，重新连接失败：" + err.Error(), nil
+		return textOf(Text{"Saved, but reconnecting failed", "已保存，重新连接失败"}.because(err)), nil
 	}
-	return "", nil
+	return Text{}, nil
 }
 
 // accessPoint 是写进 netplan 的内容。

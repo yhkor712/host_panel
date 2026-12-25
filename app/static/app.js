@@ -16,8 +16,32 @@ const ICONS = {
 };
 
 const ACTIONS = {
-  reboot: { name: "重启", verb: "重启", button: $("rebootBtn") },
-  poweroff: { name: "关机", verb: "关闭", button: $("poweroffBtn") },
+  reboot: {
+    button: $("rebootBtn"),
+    name: () => t("Reboot"),
+    ask: (host) => t("Reboot {host}?", { host }),
+    counting: (host) => t("Rebooting {host}", { host }),
+    running: () => t("Rebooting…"),
+    offline: () => t("Rebooting…"),
+    back: () => t("Reboot complete"),
+    noEffect: () => t("Reboot had no effect, host is still running"),
+    failed: (reason) => t("Reboot failed: {reason}", { reason }),
+    unavailable: (reason) => t("Reboot unavailable: {reason}", { reason }),
+    notExecuted: () => t("Test mode: reboot not executed"),
+  },
+  poweroff: {
+    button: $("poweroffBtn"),
+    name: () => t("Shut down"),
+    ask: (host) => t("Shut down {host}?", { host }),
+    counting: (host) => t("Shutting down {host}", { host }),
+    running: () => t("Shutting down…"),
+    offline: () => t("Host offline, cut power only after it fully stops"),
+    back: () => t("Host is back up"),
+    noEffect: () => t("Shutdown had no effect, host is still running"),
+    failed: (reason) => t("Shutdown failed: {reason}", { reason }),
+    unavailable: (reason) => t("Shutdown unavailable: {reason}", { reason }),
+    notExecuted: () => t("Test mode: shutdown not executed"),
+  },
 };
 
 let info = {
@@ -34,6 +58,7 @@ let failures = 0;
 let pollTimer = null;
 let refreshing = false;
 let noticeTimer = null;
+let noticeText = () => ""; // 用函数，切换语言时可以重新取
 let asking = null; // 弹窗正在等密码：{ onPassword }
 let countdown = null; // { action, password, deadline, timer }
 const onRefresh = []; // 每次刷新后执行，由其他文件加入；返回 Promise 的会等它完成
@@ -44,11 +69,16 @@ let sent = null; // 已发出的关机 / 重启：{ action, at, uptime, wentOffl
 function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme);
   $("themeIcon").innerHTML = theme === "light" ? ICONS.moon : ICONS.sun;
-  const label = theme === "light" ? "切换到深色" : "切换到浅色";
-  $("themeBtn").title = label;
-  $("themeBtn").setAttribute("aria-label", label);
+  labelThemeButton();
   applyColors();
   document.dispatchEvent(new Event("themechange"));
+}
+
+function labelThemeButton() {
+  const light = document.documentElement.getAttribute("data-theme") === "light";
+  const label = light ? t("Switch to dark") : t("Switch to light");
+  $("themeBtn").title = label;
+  $("themeBtn").setAttribute("aria-label", label);
 }
 
 function chooseTheme(theme) {
@@ -148,21 +178,21 @@ function uptimeText(seconds) {
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
-  if (days > 0) return `${days} 天 ${hours % 24} 小时`;
-  if (hours > 0) return `${hours} 小时 ${minutes % 60} 分钟`;
-  return `${minutes} 分钟`;
+  if (days > 0) return t("{days}d {hours}h", { days, hours: hours % 24 });
+  if (hours > 0) return t("{hours}h {minutes}m", { hours, minutes: minutes % 60 });
+  return t("{minutes}m", { minutes });
 }
 
 function renderSystem() {
   const hw = info.hardware;
   if (!hw) return;
   fillRows($("system"), [
-    ["机型", hw.model],
-    ["系统", status.os],
-    ["内核", hw.kernel],
-    ["运行时间", status.uptime_seconds == null ? "" : uptimeText(status.uptime_seconds)],
-    ["供电", status.low_voltage == null ? "" : status.low_voltage ? "欠压" : "正常"],
-    ["面板版本", isLatest() ? `${status.version}（最新）` : status.version, [update?.error]],
+    [t("Model"), hw.model],
+    [t("OS"), status.os],
+    [t("Kernel"), hw.kernel],
+    [t("Uptime"), status.uptime_seconds == null ? "" : uptimeText(status.uptime_seconds)],
+    [t("Power"), status.low_voltage == null ? "" : status.low_voltage ? t("Undervoltage") : t("Normal")],
+    [t("Panel version"), isLatest() ? t("{version} (latest)", { version: status.version }) : status.version, [pick(update?.error)]],
   ]);
 }
 
@@ -172,16 +202,12 @@ function render() {
 
   if (online || offline) {
     $("statusDot").className = `status ${online ? "online" : "offline"}`;
-    $("statusText").textContent = online ? "在线" : "离线";
+    $("statusText").textContent = online ? t("Online") : t("Offline");
   }
 
-  if (status) {
-    $("hostName").textContent = status.host;
-    document.title = `${status.host} · 主机面板`;
-    renderSystem();
-  } else if (offline) {
-    $("hostName").textContent = "无法连接";
-  }
+  $("hostName").textContent = status ? status.host : offline ? t("Can't connect") : t("Connecting…");
+  document.title = status ? `${status.host} · ${t("Host Panel")}` : t("Host Panel");
+  if (status) renderSystem();
   $("rebootHint").classList.toggle("hidden", !(status?.reboot_required && !sent));
   $("voltageHint").classList.toggle("hidden", !status?.low_voltage);
 
@@ -190,21 +216,22 @@ function render() {
   }
 }
 
-// done 表示事情已经结束，提示过一会儿自动消失
+// text 是返回文字的函数。done 表示事情已经结束，提示过一会儿自动消失
 function showNotice(text, kind = "info", done = false) {
   clearTimeout(noticeTimer);
-  $("notice").textContent = text;
-  $("notice").className = text ? `notice ${kind}` : "notice hidden";
-  if (done) noticeTimer = setTimeout(() => showNotice(""), NOTICE_MS);
+  noticeText = text;
+  $("notice").textContent = text();
+  $("notice").className = text() ? `notice ${kind}` : "notice hidden";
+  if (done) noticeTimer = setTimeout(() => showNotice(() => ""), NOTICE_MS);
 }
 
 function renderInfo() {
-  const errors = Object.entries(info.power_errors).map(([a, e]) => `${ACTIONS[a].name}不可用：${e}`);
+  const errors = Object.entries(info.power_errors).map(([a, e]) => ACTIONS[a].unavailable(pick(e)));
   if (!info.password_set) {
-    errors.unshift("未设置 PANEL_PASSWORD，操作已禁用");
+    errors.unshift(t("PANEL_PASSWORD not set, actions disabled"));
   }
   $("wifiBtn").disabled = !info.password_set;
-  $("powerError").textContent = errors.join("；");
+  $("powerError").textContent = joinText(errors, "；", "; ");
   $("powerError").classList.toggle("hidden", errors.length === 0);
 
   $("links").replaceChildren(
@@ -220,7 +247,7 @@ function renderInfo() {
   localStorage.setItem("colors", JSON.stringify(info.settings.colors));
   if (!settingsOpen()) showColors(info.settings.colors);
   else if (!settingsChanged) fillSettings();
-  if (info.dry_run && !$("notice").textContent) showNotice("测试模式");
+  if (info.dry_run && !$("notice").textContent) showNotice(() => t("Test mode"));
 }
 
 /* ---------- 取数据 ---------- */
@@ -228,9 +255,15 @@ function renderInfo() {
 async function getJSON(url, options = {}) {
   const res = await fetch(url, { signal: AbortSignal.timeout(8000), ...options });
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(data?.error || `请求失败（${res.status}）`);
+  if (!res.ok) {
+    const reason = data?.error ?? both("Request failed ({code})", { code: res.status });
+    throw Object.assign(new Error(reason.en), { reason });
+  }
   return data;
 }
+
+// 有 reason 表示主机回应了错误，没有就是连不上或等不到回应
+const reasonOf = (err) => err.reason ?? both("Can't reach the host");
 
 // 上一次还没结束就不开始新的，否则主机没有回应时，永远等不到超时的结果
 async function refresh() {
@@ -270,18 +303,18 @@ async function loadStatus() {
 // 发出关机 / 重启之后，根据连线情况更新提示
 function followUp() {
   if (!sent) return;
-  const name = ACTIONS[sent.action].name;
+  const { offline, back, noEffect } = ACTIONS[sent.action];
   if (failures > 0) {
     sent.wentOffline = true;
-    showNotice(sent.action === "reboot" ? "正在重启…" : "主机已离线，完全停止后再断电");
+    showNotice(offline);
     return;
   }
   const rebooted = status.uptime_seconds != null && sent.uptime != null && status.uptime_seconds < sent.uptime;
   if (rebooted) {
-    showNotice(sent.action === "reboot" ? "重启完成" : "主机已启动", "info", true);
+    showNotice(back, "info", true);
     sent = null;
   } else if (Date.now() - sent.at > POWER_TIMEOUT_MS) {
-    showNotice(`${name}未生效，主机仍在运行`, "error");
+    showNotice(noEffect, "error");
     sent = null;
   }
 }
@@ -300,16 +333,16 @@ function stopPolling() {
 /* ---------- 关机和重启 ---------- */
 
 function askPower(action) {
-  const { name, verb } = ACTIONS[action];
+  const { ask, name } = ACTIONS[action];
   const lines = [];
-  if (info.stop_note) lines.push(`受影响的服务：${info.stop_note}`);
-  if (action === "poweroff") lines.push("关机后无法远程开机");
-  else if (!info.stop_note) lines.push("重启期间服务中断");
+  if (info.stop_note) lines.push(t("Affected services: {services}", { services: info.stop_note }));
+  if (action === "poweroff") lines.push(t("Can't be powered on remotely"));
+  else if (!info.stop_note) lines.push(t("Services will be interrupted"));
 
   askPassword({
-    title: `${verb} ${status.host}？`,
+    title: ask(status.host),
     text: lines.join("\n"),
-    button: name,
+    button: name(),
     kind: "danger",
     onPassword: (password) => startCountdown(action, password),
   });
@@ -343,7 +376,7 @@ async function submitPassword(event) {
   const password = $("powerPassword").value;
   if (!current || $("confirmBtn").disabled) return;
   if (!password) {
-    showPasswordError("请输入面板密码");
+    showPasswordError(t("Enter the panel password"));
     return;
   }
   $("confirmBtn").disabled = true;
@@ -356,7 +389,7 @@ async function submitPassword(event) {
       body: JSON.stringify({ panel_password: password }),
     });
   } catch (err) {
-    problem = err instanceof TypeError || err.name === "TimeoutError" ? "无法连接主机" : err.message;
+    problem = pick(reasonOf(err));
   }
   if (asking !== current) return; // 等待时已经取消
   $("confirmBtn").disabled = false;
@@ -374,8 +407,8 @@ function startCountdown(action, password) {
   asking = null;
   $("powerPassword").value = "";
   $("powerPasswordField").classList.add("hidden");
-  $("dialogTitle").textContent = `即将${ACTIONS[action].verb} ${status.host}`;
-  $("dialogText").textContent = "离开页面将自动取消";
+  $("dialogTitle").textContent = ACTIONS[action].counting(status.host);
+  $("dialogText").textContent = t("Leaving this page cancels it");
   $("confirmBtn").classList.add("hidden");
   $("countdown").classList.remove("hidden");
   $("countdown").textContent = COUNTDOWN_S;
@@ -388,7 +421,7 @@ function tick() {
   const left = countdown.deadline - Date.now();
   // 手机锁屏或电脑睡眠后计时器会停住，醒来时不能补执行
   if (left < -2000) {
-    cancelPower("倒计时中断，已取消");
+    cancelPower(() => t("Canceled, countdown was interrupted"));
     return;
   }
   $("countdown").textContent = Math.max(Math.ceil(left / 1000), 0);
@@ -419,9 +452,9 @@ function closePowerDialog() {
 }
 
 async function sendPower(action, password) {
-  const { name } = ACTIONS[action];
+  const { running, failed, notExecuted } = ACTIONS[action];
   sent = { action, at: Date.now(), uptime: status?.uptime_seconds ?? null, wentOffline: false };
-  showNotice(`正在${name}…`);
+  showNotice(running);
   render();
   try {
     await getJSON("/api/power", {
@@ -431,14 +464,14 @@ async function sendPower(action, password) {
     });
     if (info.dry_run) {
       sent = null;
-      showNotice(`测试模式：${name}未执行`);
+      showNotice(notExecuted);
       render();
     }
   } catch (err) {
     // 主机关得太快时可能收不到回应，所以网络错误先当作已发出，由后续刷新判断
-    if (err instanceof TypeError || err.name === "TimeoutError") return;
+    if (!err.reason) return;
     sent = null;
-    showNotice(`${name}失败：${err.message}`, "error");
+    showNotice(() => failed(pick(err.reason)), "error");
     render();
   }
 }
@@ -447,20 +480,27 @@ for (const [action, { button }] of Object.entries(ACTIONS)) {
   button.addEventListener("click", () => askPower(action));
 }
 $("powerForm").addEventListener("submit", submitPassword);
-$("cancelBtn").addEventListener("click", () => cancelPower("已取消"));
+$("cancelBtn").addEventListener("click", () => cancelPower(() => t("Canceled")));
 // 按 Esc 关闭弹窗
 $("dialog").addEventListener("cancel", (event) => {
   event.preventDefault();
-  cancelPower("已取消");
+  cancelPower(() => t("Canceled"));
 });
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    if (countdown) cancelPower("已离开页面，操作已取消");
+    if (countdown) cancelPower(() => t("Canceled, you left the page"));
     stopPolling();
   } else {
     startPolling();
   }
+});
+
+document.addEventListener("langchange", () => {
+  labelThemeButton();
+  if (info.hardware) renderInfo();
+  render();
+  $("notice").textContent = noticeText();
 });
 
 /* ---------- 启动 ---------- */
@@ -470,7 +510,10 @@ applyTheme(
     (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"),
 );
 const updatedTo = sessionStorage.getItem("updated");
-if (updatedTo) showNotice(`已更新到 ${updatedTo}`, "info", true);
+if (updatedTo) showNotice(() => t("Updated to {version}", { version: updatedTo }), "info", true);
 sessionStorage.removeItem("updated");
 // 等其他文件也加载好再开始
-document.addEventListener("DOMContentLoaded", startPolling);
+document.addEventListener("DOMContentLoaded", () => {
+  render();
+  startPolling();
+});

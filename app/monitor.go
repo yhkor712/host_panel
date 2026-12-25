@@ -93,14 +93,14 @@ func (m *Monitor) Read() Status {
 	_, err := os.Stat(filepath.Join(m.hostDir, "run", "reboot-required"))
 	s.RebootRequired = err == nil
 
-	s.UptimeSeconds = keep(m, "开机时间", func() (float64, error) { return m.firstNumber("uptime") })
-	s.Load1 = keep(m, "负载", func() (float64, error) { return m.firstNumber("loadavg") })
+	s.UptimeSeconds = keep(m, "uptime", func() (float64, error) { return m.firstNumber("uptime") })
+	s.Load1 = keep(m, "load", func() (float64, error) { return m.firstNumber("loadavg") })
 	if r := keep(m, "CPU", m.rates); r != nil {
 		s.CPUPercent, s.Network = &r.cpu, r.network
 	}
-	s.Memory = keep(m, "内存", m.memory)
-	s.Disk = keep(m, "硬盘", m.disk)
-	s.Temperature = keep(m, "温度", m.temperature)
+	s.Memory = keep(m, "memory", m.memory)
+	s.Disk = keep(m, "disk", m.disk)
+	s.Temperature = keep(m, "temperature", m.temperature)
 
 	s.Swap = optional(m.swap)
 	s.CPUMHz = optional(func() (float64, error) { return m.cpuMHz("scaling_cur_freq") })
@@ -129,7 +129,7 @@ func keep[T any](m *Monitor, name string, read func() (T, error)) *T {
 	v, err := read()
 	if err != nil {
 		if _, seen := m.logged.LoadOrStore(name, true); !seen {
-			log.Printf("读不到%s：%v", name, err)
+			log.Printf("cannot read %s: %v", name, err)
 		}
 		return nil
 	}
@@ -166,7 +166,7 @@ func (m *Monitor) firstNumber(file string) (float64, error) {
 	}
 	fields := strings.Fields(string(data))
 	if len(fields) == 0 {
-		return 0, fmt.Errorf("%s 是空的", file)
+		return 0, fmt.Errorf("%s is empty", file)
 	}
 	return strconv.ParseFloat(fields[0], 64)
 }
@@ -243,7 +243,7 @@ func readNumber(path string) (float64, error) {
 func parseCPU(line string) (counters, error) {
 	fields := strings.Fields(line)
 	if len(fields) < 6 || fields[0] != "cpu" {
-		return counters{}, errors.New("/proc/stat 格式不对")
+		return counters{}, errors.New("unexpected /proc/stat format")
 	}
 	var s counters
 	for i, f := range fields[1:min(len(fields), 9)] {
@@ -298,7 +298,7 @@ func (m *Monitor) swap() (Usage, error) {
 
 func usage(total, available uint64) (Usage, error) {
 	if total == 0 || available > total {
-		return Usage{}, errors.New("没有这项数据")
+		return Usage{}, errors.New("no data")
 	}
 	used := total - available
 	return Usage{Total: total, Used: used, Percent: percent(used, total)}, nil
@@ -331,7 +331,7 @@ func (m *Monitor) disk() (Usage, error) {
 	used := (st.Blocks - st.Bfree) * block
 	usable := used + st.Bavail*block
 	if usable == 0 {
-		return Usage{}, errors.New("硬盘容量为 0")
+		return Usage{}, errors.New("disk size is 0")
 	}
 	return Usage{Total: st.Blocks * block, Used: used, Percent: percent(used, usable)}, nil
 }
@@ -358,7 +358,7 @@ func (m *Monitor) temperature() (float64, error) {
 		best, found = max(best, value), true
 	}
 	if !found {
-		return 0, errors.New("没有可用的温度传感器")
+		return 0, errors.New("no temperature sensor")
 	}
 	return best, nil
 }
@@ -371,7 +371,7 @@ func (m *Monitor) hwmon(sensor, file string) (float64, error) {
 			return readNumber(filepath.Join(filepath.Dir(path), file))
 		}
 	}
-	return 0, errors.New("没有这个传感器：" + sensor)
+	return 0, errors.New("no such sensor: " + sensor)
 }
 
 func (m *Monitor) cpuMHz(file string) (float64, error) {

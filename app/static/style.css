@@ -646,6 +646,10 @@ input:focus-visible {
 /* 设置页面 */
 [data-view="settings"] .home-only { display: none; }
 
+/* 网址里的 #settings 会让浏览器滚到这里，留出距离就会停在页面最上面 */
+#settings { scroll-margin-top: 100vh; }
+#settings .side { grid-template-columns: minmax(0, 1fr); }
+
 .settings-head {
   display: flex;
   align-items: center;
@@ -738,6 +742,7 @@ input[type="color"]:not([type="checkbox"]) {
   main { padding-block: 16px calc(32px + env(safe-area-inset-bottom)); }
 
   .panel { padding-inline: 16px; }
+  .links a { padding-inline: 6px; }
 
   .power {
     width: 100%;

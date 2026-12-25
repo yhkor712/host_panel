@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/subtle"
-	"errors"
 	"sync"
 	"time"
 )
@@ -15,9 +14,9 @@ const (
 )
 
 var (
-	errNoPassword       = errors.New("未设置 PANEL_PASSWORD")
-	errWrongPassword    = errors.New("面板密码错误")
-	errTooManyPasswords = errors.New("错误次数过多，请 1 分钟后重试")
+	errNoPassword       = Text{"PANEL_PASSWORD not set", "未设置 PANEL_PASSWORD"}
+	errWrongPassword    = Text{"Wrong panel password", "面板密码错误"}
+	errTooManyPasswords = Text{"Too many wrong attempts, try again in 1 minute", "错误次数过多，请 1 分钟后重试"}
 )
 
 // passwordGuard 检查面板密码。每个来源分开计算输错次数，这样别人乱试不会锁住你。

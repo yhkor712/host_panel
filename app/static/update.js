@@ -12,9 +12,9 @@ const isLatest = () => Boolean(update && !update.error && !update.available && !
 
 // 检查和更新的进度只写在按钮上，不在别处重复
 function updateLabel() {
-  if (updateStarted) return "更新中…";
-  if (checkingUpdate) return "检查中…";
-  return update?.available ? `更新到 ${update.latest}` : "检查更新";
+  if (updateStarted) return t("Updating…");
+  if (checkingUpdate) return t("Checking…");
+  return update?.available ? t("Update to {version}", { version: update.latest }) : t("Check for updates");
 }
 
 function renderUpdate() {
@@ -38,7 +38,7 @@ async function loadUpdate(force = false) {
     });
     if (update.running && !updateStarted) updateStarted = Date.now(); // 在别的设备上开始的
   } catch {
-    update = { latest: "", available: false, running: false, error: "检查失败" };
+    update = { latest: "", available: false, running: false, error: both("Check failed") };
   } finally {
     checkingUpdate = false;
     renderUpdate();
@@ -47,9 +47,9 @@ async function loadUpdate(force = false) {
 
 function askUpdate() {
   askPassword({
-    title: `更新到 ${update.latest}？`,
-    text: "面板将重启，其他服务不受影响",
-    button: "更新",
+    title: t("Update to {version}?", { version: update.latest }),
+    text: t("The panel will restart, other services are not affected"),
+    button: t("Update"),
     kind: "primary",
     onPassword: startUpdate,
   });
@@ -59,7 +59,8 @@ async function startUpdate(password) {
   closePowerDialog();
   updateStarted = Date.now();
   renderUpdate();
-  showNotice(`正在更新到 ${update.latest}…`);
+  const version = update.latest;
+  showNotice(() => t("Updating to {version}…", { version }));
   try {
     await getJSON("/api/update", {
       method: "POST",
@@ -67,14 +68,14 @@ async function startUpdate(password) {
       body: JSON.stringify({ panel_password: password }),
     });
   } catch (err) {
-    if (err instanceof TypeError || err.name === "TimeoutError") return; // 可能已经开始，由后续刷新判断
-    stopUpdate(err.message);
+    if (!err.reason) return; // 可能已经开始，由后续刷新判断
+    stopUpdate(err.reason);
   }
 }
 
 function stopUpdate(reason) {
   updateStarted = 0;
-  showNotice(`更新失败：${reason}`, "error");
+  showNotice(() => t("Update failed: {reason}", { reason: pick(reason) }), "error");
   renderUpdate();
 }
 
@@ -82,7 +83,7 @@ function stopUpdate(reason) {
 async function followUpdate(online) {
   if (!updateStarted) return;
   if (Date.now() - updateStarted > UPDATE_GIVE_UP_MS) {
-    stopUpdate("超时");
+    stopUpdate(both("Timed out"));
     return;
   }
   if (!online) return;
@@ -91,9 +92,11 @@ async function followUpdate(online) {
   } catch {
     return; // 可能刚好在重启，下次再看
   }
-  if (updateStarted && !update.running) stopUpdate(update.error || "版本未变化");
+  if (updateStarted && !update.running) stopUpdate(update.error ?? both("Version did not change"));
 }
 
+document.addEventListener("langchange", renderUpdate);
+renderUpdate();
 $("updateBtn").addEventListener("click", () => (update?.available ? askUpdate() : loadUpdate(true)));
 
 onRefresh.push((online) => {

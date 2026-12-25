@@ -1,6 +1,6 @@
 {
-  "name": "主机面板",
-  "short_name": "主机面板",
+  "name": "Host Panel",
+  "short_name": "Host Panel",
   "icons": [
     {
       "src": "/static/apple-touch-icon.png",
