@@ -69,6 +69,8 @@ const ZH = {
   "Cancel": "取消",
   "Rebooting {host}": "即将重启 {host}",
   "Shutting down {host}": "即将关闭 {host}",
+  "Reboot now": "立即重启",
+  "Shut down now": "立即关机",
   "Leaving this page cancels it": "离开页面将自动取消",
   "Canceled": "已取消",
   "Canceled, countdown was interrupted": "倒计时中断，已取消",

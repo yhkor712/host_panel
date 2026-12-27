@@ -1,5 +1,6 @@
 const REFRESH_MS = 5000;
-const COUNTDOWN_S = 10;
+const COUNTDOWN_S = 5;
+const NOW_GUARD_MS = 700; // 刚开始倒数时先不能按“立即”，免得连点两下就直接执行
 const NOTICE_MS = 10000;
 const POWER_TIMEOUT_MS = 3 * 60 * 1000; // 这么久还没关掉，就提示可能没成功
 
@@ -21,6 +22,7 @@ const ACTIONS = {
     name: () => t("Reboot"),
     ask: (host) => t("Reboot {host}?", { host }),
     counting: (host) => t("Rebooting {host}", { host }),
+    now: () => t("Reboot now"),
     running: () => t("Rebooting…"),
     offline: () => t("Rebooting…"),
     back: () => t("Reboot complete"),
@@ -34,6 +36,7 @@ const ACTIONS = {
     name: () => t("Shut down"),
     ask: (host) => t("Shut down {host}?", { host }),
     counting: (host) => t("Shutting down {host}", { host }),
+    now: () => t("Shut down now"),
     running: () => t("Shutting down…"),
     offline: () => t("Host offline, cut power only after it fully stops"),
     back: () => t("Host is back up"),
@@ -379,6 +382,10 @@ function showPasswordError(text) {
 // 先检查密码再继续，免得倒数完才知道输错
 async function submitPassword(event) {
   event.preventDefault();
+  if (countdown) {
+    finishCountdown(); // 倒数时这个按钮是“立即关机”或“立即重启”
+    return;
+  }
   const current = asking;
   const password = $("powerPassword").value;
   if (!current || $("confirmBtn").disabled) return;
@@ -416,11 +423,16 @@ function startCountdown(action, password) {
   $("powerPasswordField").classList.add("hidden");
   $("dialogTitle").textContent = ACTIONS[action].counting(status.host);
   $("dialogText").textContent = t("Leaving this page cancels it");
-  $("confirmBtn").classList.add("hidden");
+  $("confirmBtn").textContent = ACTIONS[action].now();
+  $("confirmBtn").disabled = true;
   $("countdown").classList.remove("hidden");
   $("countdown").textContent = COUNTDOWN_S;
   $("cancelBtn").focus();
   countdown = { action, password, deadline: Date.now() + COUNTDOWN_S * 1000, timer: setInterval(tick, 200) };
+  const current = countdown;
+  setTimeout(() => {
+    if (countdown === current) $("confirmBtn").disabled = false;
+  }, NOW_GUARD_MS);
 }
 
 function tick() {
@@ -432,12 +444,14 @@ function tick() {
     return;
   }
   $("countdown").textContent = Math.max(Math.ceil(left / 1000), 0);
-  if (left <= 0) {
-    const { action, password } = countdown;
-    stopCountdown();
-    $("dialog").close();
-    sendPower(action, password);
-  }
+  if (left <= 0) finishCountdown();
+}
+
+function finishCountdown() {
+  const { action, password } = countdown;
+  stopCountdown();
+  $("dialog").close();
+  sendPower(action, password);
 }
 
 function stopCountdown() {
