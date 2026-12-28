@@ -1,4 +1,4 @@
-// 设置页面：配色、Dockge 和 Cockpit 的端口，以及 MQTT。
+// 设置页面：配色、Dockge 和 Cockpit 的端口，MQTT，以及电池（battery.js）。
 
 const PRESETS = [
   { name: () => t("Default"), ...NO_COLORS },
@@ -133,6 +133,7 @@ function fillSettings() {
   showSettingsError();
   renderColorFields();
   loadMQTT(true);
+  loadBattery(true);
 }
 
 function showView() {
@@ -140,7 +141,7 @@ function showView() {
   document.body.dataset.view = open ? "settings" : "home";
   $("settings").classList.toggle("hidden", !open);
   clearInterval(mqttTimer);
-  if (open) mqttTimer = setInterval(() => { if (!document.hidden) loadMQTT(); }, 3000);
+  if (open) mqttTimer = setInterval(() => { if (document.hidden) return; loadMQTT(); loadBattery(); }, 3000);
   if (open) {
     fillSettings();
     window.scrollTo(0, 0);
@@ -169,6 +170,7 @@ async function saveSettings(event) {
     info.settings = structuredClone(next);
     renderInfo();
     await saveMQTT();
+    await saveBattery();
     settingsChanged = false;
     showNotice(() => t("Saved"), "info", true);
   } catch (err) {
@@ -200,6 +202,7 @@ document.addEventListener("langchange", () => {
   if (!settingsOpen()) return;
   renderColorFields();
   renderMQTT();
+  renderBattery();
   showSettingsError(settingsError);
 });
 window.addEventListener("hashchange", showView);

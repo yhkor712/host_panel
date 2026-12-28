@@ -32,6 +32,15 @@ services:
         read_only: true
         bind:
           recursive: disabled
+      # 电池模块（INA226）用的 I2C，没有接也不影响。只能打开 I2C，其他设备会被挡住
+      - type: bind
+        source: /dev
+        target: /host/dev
+        read_only: true
+        bind:
+          recursive: disabled
+    device_cgroup_rules:
+      - "c 89:* rw"
     logging:
       driver: json-file
       options:

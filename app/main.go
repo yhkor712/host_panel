@@ -38,6 +38,7 @@ type server struct {
 	update   updateControl
 	settings *settingsStore
 	mqtt     *Publisher
+	battery  *batteryMonitor
 }
 
 // wifiControl 由 WiFi 实现，测试时可以替换。
@@ -81,6 +82,8 @@ func main() {
 	if s.monitor.system, err = hostSystem(busSocket); err != nil {
 		log.Printf("cannot ask the host for its OS name, reading os-release: %v", err)
 	}
+	s.battery = newBatteryMonitor(filepath.Join(cfg.DataDir, "battery.json"), cfg.HostDir)
+	s.monitor.battery = s.battery
 	go s.history.run(s.monitor)
 
 	name := orDefault(cfg.HostName, s.monitor.hostName())
@@ -163,6 +166,8 @@ func (s *server) routes() http.Handler {
 	app.HandleFunc("POST /api/settings", s.handleSettings)
 	app.HandleFunc("GET /api/mqtt", s.handleMQTTState)
 	app.HandleFunc("POST /api/mqtt", s.handleMQTT)
+	app.HandleFunc("GET /api/battery", s.handleBatteryState)
+	app.HandleFunc("POST /api/battery", s.handleBattery)
 	app.HandleFunc("GET /api/update", s.handleUpdateState)
 	app.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
 	app.HandleFunc("POST /api/update", s.handleUpdate)
@@ -399,6 +404,17 @@ func (s *server) handleMQTT(w http.ResponseWriter, r *http.Request) {
 	var body MQTTRequest
 	if readJSON(w, r, &body) {
 		finish(w, s.mqtt.Save(body))
+	}
+}
+
+func (s *server) handleBatteryState(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.battery.State())
+}
+
+func (s *server) handleBattery(w http.ResponseWriter, r *http.Request) {
+	var next BatteryConfig
+	if readJSON(w, r, &next) {
+		finish(w, s.battery.Save(next))
 	}
 }
 

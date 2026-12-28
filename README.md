@@ -2,7 +2,7 @@
 
 单台主机的状态和电源面板。每台主机各装一份，只管自己。
 
-- **状态**：CPU、显卡、内存、硬盘、温度、网速，以及最近 7 天的走势，可以放大到每 5 秒
+- **状态**：CPU、显卡、内存、硬盘、温度、网速、电池，以及最近 7 天的走势，可以放大到每 5 秒
 - **网络**：各网卡的 IP、MAC、WiFi 信号、网关和 DNS，还可以切换 WiFi
 - **详情**：机型、处理器、供电、风扇、固态硬盘温度等，读不到的不显示
 - **电源**：关机、重启
@@ -89,7 +89,7 @@ sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 - 点一下曲线上的位置，再按 +。手机和电脑都可以。
 - 用鼠标在曲线上拖选一段。
 
-时间范围比较长时，线是平均值，上方的浅色是那段时间里的最高值。虚线是偏高的界线。
+时间范围比较长时，线是平均值，上方的浅色是那段时间里的最高值。虚线是提醒的界线。
 
 显卡能读到使用率才会显示：树莓派 4 和 5、AMD、Intel（用没有休眠的时间估算）。Pi Zero 2 W 和 NVIDIA 读不到。
 
@@ -102,8 +102,38 @@ sudo tailscale serve --bg --https=9443 http://127.0.0.1:9180
 - **端口**：Dockge 和 Cockpit 的端口，留空就不显示链接。`LINKS` 里有同名的网址时只换端口，没有的话用打开面板的地址。
 
 - **MQTT**：填服务器就开始发送，清空就停止，见下面。
+- **电池**：接了 INA226 电压模块才需要打开，见下面。
 
 旧的 `docker-compose.yml` 要在 `volumes` 里加上 `- ./data:/data` 才能保存。走势也存在这里，没有加的话重启后会消失。
+
+## 电池
+
+接了 INA226 的树莓派可以显示电池的电压和电量，走势和 MQTT 里也会有。默认关闭，没有接模块也不影响。
+
+1. 主机启用 I2C：`sudo raspi-config nonint do_i2c 0`。只支持排针上的 `i2c-1`。
+2. 1.6.0 以前的 `docker-compose.yml` 要加上下面的内容，再运行 `docker compose up -d`。在页面上按更新不会改这个文件。
+
+   ```yaml
+       volumes:
+         # 加在原来的 volumes 最后
+         - type: bind
+           source: /dev
+           target: /host/dev
+           read_only: true
+           bind:
+             recursive: disabled
+       # 只能打开 I2C，其他设备会被挡住
+       device_cgroup_rules:
+         - "c 89:* rw"
+   ```
+
+3. 在设置页面勾选 Read INA226（读取 INA226），选电池类型和串联节数，按保存。
+
+- **校正**：用万用表量电池，把读数填进 Measured voltage（实测电压），会算出校正系数，再按保存。改回 1 就是不校正。
+- **电量**：从电压估算，用最近 1 分钟的平均电压。充电时会偏高，负载大时会偏低。磷酸铁锂的电压很平，误差比较大。
+- **充满和用完的电压**：留空用一般数值。充满后到不了 100% 的话，填充满时实际的电压；主机在某个电压就会断电的话，填在 0% 那一格。
+
+只读电压，不改模块的设置，可以和其他读取程序一起用。设置保存在 `data/battery.json`。
 
 ## MQTT
 
@@ -182,6 +212,7 @@ Pi Zero 内存小，不要在上面编译。镜像是公开的，不要把密码
 - `POST /api/wifi/scan`、`/api/wifi/connect`、`/api/wifi/confirm`：重新扫描、切换（要带 `panel_password`）、确认保留
 - `POST /api/settings`：保存设置
 - `GET /api/mqtt`、`POST /api/mqtt`：MQTT 的连接情况、保存设置，`password` 为 `null` 表示不改
+- `GET /api/battery`、`POST /api/battery`：电池的设置和读数、保存设置
 - `GET /api/update`、`POST /api/update/check`：有没有新版本、马上检查
 - `POST /api/update`：`{"panel_password":"…"}`，开始更新
 - `POST /api/check-password`：`{"panel_password":"…"}`，只检查密码

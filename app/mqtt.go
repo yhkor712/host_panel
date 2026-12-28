@@ -309,6 +309,10 @@ func mqttData(s Status) map[string]any {
 	if s.Network != nil {
 		data["download"], data["upload"] = s.Network.RxPerSec, s.Network.TxPerSec
 	}
+	if s.Battery != nil {
+		number("battery_percent", s.Battery.Percent)
+		number("battery_voltage", s.Battery.Voltage)
+	}
 	if s.LowVoltage != nil {
 		data["low_voltage"] = *s.LowVoltage
 	}
@@ -331,6 +335,8 @@ var mqttEntities = []mqttEntity{
 	{key: "fan_rpm", name: "Fan", unit: "rpm", icon: "mdi:fan"},
 	{key: "download", name: "Download", unit: "B/s", class: "data_rate"},
 	{key: "upload", name: "Upload", unit: "B/s", class: "data_rate"},
+	{key: "battery_percent", name: "Battery", unit: "%", class: "battery"},
+	{key: "battery_voltage", name: "Battery voltage", unit: "V", class: "voltage"},
 	{key: "reboot_required", name: "Reboot required", icon: "mdi:restart-alert", yesNo: true},
 	{key: "low_voltage", name: "Low voltage", class: "problem", yesNo: true},
 }

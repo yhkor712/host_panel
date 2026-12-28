@@ -29,11 +29,13 @@ const (
 	seriesRx
 	seriesTx
 	seriesGPU
+	seriesBattery
+	seriesVoltage
 	seriesCount
 )
 
-// 数据库里存整数比较省空间，百分比和温度保留一位小数。
-var seriesScale = [seriesCount]float64{10, 10, 10, 1, 1, 10}
+// 数据库里存整数比较省空间，百分比和温度保留一位小数，电压两位。
+var seriesScale = [seriesCount]float64{10, 10, 10, 1, 1, 10, 10, 100}
 
 type point struct {
 	at     int64 // Unix 秒
@@ -48,7 +50,7 @@ type History struct {
 	failing bool    // 上次没写成功，避免每分钟写一行日志
 }
 
-// HistoryView 是给页面画图的数据。每个点是 [时间, CPU, 内存, 温度, 下载, 上传, 显卡]，
+// HistoryView 是给页面画图的数据。每个点是 [时间, CPU, 内存, 温度, 下载, 上传, 显卡, 电量, 电压]，
 // 读不到的为 null。Points 是平均值，Peaks 是同一段时间里的最高值。
 type HistoryView struct {
 	Now    int64        `json:"now"`
@@ -114,10 +116,10 @@ func openDatabase(path string) (*sql.DB, error) {
 	}
 	if err == nil {
 		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS samples (
-			at INTEGER PRIMARY KEY, cpu INTEGER, memory INTEGER, temperature INTEGER, rx INTEGER, tx INTEGER, gpu INTEGER)`)
+			at INTEGER PRIMARY KEY, cpu INTEGER, memory INTEGER, temperature INTEGER, rx INTEGER, tx INTEGER, gpu INTEGER, battery INTEGER, voltage INTEGER)`)
 	}
 	if err == nil {
-		err = addGPUColumn(db)
+		err = addColumns(db)
 	}
 	if err != nil {
 		db.Close()
@@ -126,14 +128,19 @@ func openDatabase(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// addGPUColumn 补上 1.4.0 的数据库没有的一栏，原来的走势保留。
-func addGPUColumn(db *sql.DB) error {
-	var found int
-	err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('samples') WHERE name = 'gpu'`).Scan(&found)
-	if err == nil && found == 0 {
-		_, err = db.Exec(`ALTER TABLE samples ADD COLUMN gpu INTEGER`)
+// addColumns 补上旧版数据库没有的栏，原来的走势保留。
+func addColumns(db *sql.DB) error {
+	for _, column := range []string{"gpu", "battery", "voltage"} {
+		var found int
+		err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('samples') WHERE name = ?`, column).Scan(&found)
+		if err == nil && found == 0 {
+			_, err = db.Exec(`ALTER TABLE samples ADD COLUMN ` + column + ` INTEGER`)
+		}
+		if err != nil {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 // run 每 5 秒采集一次。CPU、显卡和网速是这 5 秒的平均值。
@@ -165,6 +172,12 @@ func (m *Monitor) measure() point {
 	}
 	if t, err := m.temperature(); err == nil {
 		p.values[seriesTemperature] = t
+	}
+	if m.battery != nil {
+		m.battery.sample()
+		if b := m.battery.current(); b != nil && b.Voltage != nil {
+			p.values[seriesBattery], p.values[seriesVoltage] = *b.Percent, *b.Voltage
+		}
 	}
 	p.at = time.Now().Unix()
 	return p
@@ -214,7 +227,7 @@ func (h *History) write(points []point) error {
 	}
 	defer tx.Rollback()
 	// 没有硬件时钟的树莓派校时后可能回到同一秒，以新的为准
-	insert, err := tx.Prepare(`INSERT OR REPLACE INTO samples (at, cpu, memory, temperature, rx, tx, gpu) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+	insert, err := tx.Prepare(`INSERT OR REPLACE INTO samples (at, cpu, memory, temperature, rx, tx, gpu, battery, voltage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -253,7 +266,7 @@ func chartStep(span int64) int64 {
 const bucketQuery = `SELECT max(at),
 	count(cpu), sum(cpu), max(cpu), count(memory), sum(memory), max(memory),
 	count(temperature), sum(temperature), max(temperature), count(rx), sum(rx), max(rx), count(tx), sum(tx), max(tx),
-	count(gpu), sum(gpu), max(gpu)
+	count(gpu), sum(gpu), max(gpu), count(battery), sum(battery), max(battery), count(voltage), sum(voltage), max(voltage)
 	FROM samples WHERE at >= ? AND at < ?`
 
 // view 取 (from, to] 的数据，并把每个间隔内的点合并成平均值和最高值。
@@ -351,7 +364,8 @@ func (a *averages) collect(value func(i int) float64) []*float64 {
 	out := make([]*float64, seriesCount)
 	for i := range out {
 		if a.count[i] > 0 {
-			v := round1(value(i))
+			scale := max(seriesScale[i], 10)
+			v := math.Round(value(i)*scale) / scale
 			out[i] = &v
 		}
 	}

@@ -3,12 +3,15 @@
 // 放大：先点一下位置再按 +，用鼠标也可以直接拖选一段。
 
 const LEVEL_TEXT = { warning: () => t("High"), critical: () => t("Critical") };
+const LOW_TEXT = { warning: () => t("Low"), critical: () => t("Very low") };
 const percentText = (v) => [String(Math.round(v)), "%"];
 const degreeText = (v) => [String(Math.round(v)), "°C"];
 const speedText = (v) => {
   const [number, unit] = sizeText(v).split(" ");
   return [number, `${unit}/s`];
 };
+
+const voltageText = (v) => (v == null ? "" : `${v.toFixed(2)} V`);
 
 const coresText = (count) => (count === 1 ? t("1 core") : t("{count} cores", { count: count ?? "?" }));
 
@@ -38,6 +41,13 @@ const GAUGES = [
     label: () => t("Temp"), series: 3, format: degreeText, warning: 70, critical: 80,
     now: (s) => s.temperature,
     notes: (s) => [s.fan_rpm != null && (s.fan_rpm > 0 ? t("Fan {speed} RPM", { speed: Math.round(s.fan_rpm) }) : t("Fan stopped"))],
+  },
+  {
+    // 在设置里打开、读得到才显示。low 表示越低越要提醒
+    label: () => t("Battery"), series: 7, format: percentText, optional: true, low: true, warning: 20, critical: 10,
+    now: (s) => s.battery?.percent,
+    off: (s) => s.battery === null,
+    notes: (s, point) => [voltageText(point ? point[8] : s.battery.voltage)],
   },
   {
     label: () => t("Download"), series: 4, format: speedText, from: 0,
@@ -84,7 +94,7 @@ const gaugeRows = GAUGES.map((gauge) => {
   const find = (name) => row.querySelector(`.gauge-${name}`);
   return {
     gauge, row, label: find("label"), notes: find("notes"), number: find("number"), unit: find("unit"), level: find("level"),
-    range: find("range"), chart: find("chart"), bar: find("bar"), scale: null, summary: [],
+    range: find("range"), chart: find("chart"), bar: find("bar"), scale: null, summary: [], hidden: Boolean(gauge.optional),
   };
 });
 const chartRows = gaugeRows.filter((r) => r.chart);
@@ -105,17 +115,23 @@ function renderGauges() {
     const { gauge } = r;
     const value = point && !gauge.bar ? point[gauge.series] : status && gauge.now(status);
     const known = value != null;
-    const level = !known || !gauge.warning ? "" : value >= gauge.critical ? "critical" : value >= gauge.warning ? "warning" : "";
+    const past = (limit) => (gauge.low ? value <= limit : value >= limit);
+    const level = !known || !gauge.warning ? "" : past(gauge.critical) ? "critical" : past(gauge.warning) ? "warning" : "";
     const [number, unit] = known ? gauge.format(value) : ["—", ""];
 
-    if (gauge.optional && status) r.row.classList.toggle("hidden", gauge.now(status) == null && !seriesKnown(gauge.series));
+    if (gauge.optional && status) {
+      const hide = gauge.off?.(status) || (gauge.now(status) == null && !seriesKnown(gauge.series));
+      // 设置里刚打开时，图要重新画才有宽度
+      if (r.row.classList.toggle("hidden", Boolean(hide)) !== r.hidden) requestAnimationFrame(drawCharts);
+      r.hidden = Boolean(hide);
+    }
     r.row.dataset.level = level;
     r.label.textContent = gauge.label();
     r.number.textContent = number;
     r.unit.textContent = unit;
-    r.level.textContent = LEVEL_TEXT[level]?.() ?? "";
+    r.level.textContent = (gauge.low ? LOW_TEXT : LEVEL_TEXT)[level]?.() ?? "";
     if (status) {
-      const notes = gauge.now(status) == null ? [t("No data")] : gauge.notes(status).filter(Boolean);
+      const notes = gauge.now(status) == null ? [t("No data")] : gauge.notes(status, point).filter(Boolean);
       r.notes.replaceChildren(
         ...notes.map((text) => {
           const span = document.createElement("span");
@@ -248,7 +264,7 @@ function drawCharts() {
   const { from, to, points } = chartData;
   axisFrom = shown.range ? Math.max(from, Math.min(points[0][0], to - 600)) : from;
   axisTo = to;
-  for (const r of chartRows) if (!r.gauge.optional || seriesKnown(r.gauge.series)) drawChart(r, axisFrom, axisTo);
+  for (const r of chartRows) if (!r.hidden && (!r.gauge.optional || seriesKnown(r.gauge.series))) drawChart(r, axisFrom, axisTo);
   drawAxis(chartRows[0].chart.clientWidth);
   const cursorTime = document.createElement("span");
   cursorTime.className = "axis-cursor hidden";

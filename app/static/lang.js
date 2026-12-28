@@ -109,6 +109,8 @@ const ZH = {
   "Disk": "硬盘",
   "High": "偏高",
   "Critical": "过高",
+  "Low": "偏低",
+  "Very low": "过低",
   "1 core": "1 核",
   "{count} cores": "{count} 核",
   "Load {load}": "负载 {load}",
@@ -121,6 +123,22 @@ const ZH = {
   "{name} trend: {summary}": "{name}走势：{summary}",
   "No data": "无数据",
   "Collecting data": "正在收集数据",
+
+  // 电池
+  "Battery": "电池",
+  "Read INA226": "读取 INA226",
+  "Battery type": "电池类型",
+  "Li-ion / LiPo": "锂电池",
+  "LiFePO4": "磷酸铁锂",
+  "Lead-acid": "铅酸",
+  "Cells in series": "串联节数",
+  "100% voltage": "充满电压（100%）",
+  "0% voltage": "用完电压（0%）",
+  "Measured voltage": "实测电压",
+  "Correction factor": "校正系数",
+  "I2C address": "I2C 地址",
+  "Enter a multimeter reading as the measured voltage to set the correction factor": "在实测电压填入万用表读数，即可算出校正系数",
+  "Save to start reading": "保存后开始读取",
 
   // 系统和更新
   "System": "系统",

@@ -59,6 +59,7 @@ type Status struct {
 	FanRPM     *float64 `json:"fan_rpm"`
 	SSDTemp    *float64 `json:"ssd_temperature"`
 	LowVoltage *bool    `json:"low_voltage"`
+	Battery    *Battery `json:"battery"` // 设置里没有打开时为 null
 }
 
 // counters 是一次采样得到的累计值，两次之间的差值才是使用率和速度。
@@ -80,6 +81,8 @@ type rates struct {
 type Monitor struct {
 	procDir, sysDir, hostDir string
 	system                   string // 主机报告的系统名称，空的就读 os-release
+
+	battery *batteryMonitor
 
 	mu        sync.Mutex
 	last      counters
@@ -120,6 +123,7 @@ func (m *Monitor) Read() Status {
 		v, err := m.hwmon("rpi_volt", "in0_lcrit_alarm")
 		return v > 0, err
 	})
+	s.Battery = m.battery.current()
 	return s
 }
 

@@ -722,7 +722,8 @@ label.check input {
 }
 
 /* 字号不小于 1rem，否则 iOS 聚焦时会放大页面 */
-input:not([type="checkbox"]) {
+input:not([type="checkbox"]),
+select {
   height: 2.75rem;
   padding: 0 0.75rem;
   border: 1px solid var(--hairline-strong);
@@ -733,7 +734,8 @@ input:not([type="checkbox"]) {
   font-size: 1rem;
 }
 
-input:focus-visible {
+input:focus-visible,
+select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 0;
 }
@@ -822,13 +824,40 @@ input:focus-visible {
 
 .color-fields,
 .mqtt-fields,
-.port-fields {
+.port-fields,
+.battery-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr));
   gap: 0.75rem 1rem;
 }
 
 .port-fields { padding-top: 0.25rem; }
+.battery-fields {
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  align-items: end;
+  padding-block: 0.25rem 0.5rem;
+}
+.battery-fields > label { min-width: 0; }
+.battery-fields input,
+.battery-fields select { width: 100%; }
+/* 选单和数字栏的箭头跟着深浅色 */
+.battery-fields,
+.port-fields { color-scheme: dark; }
+[data-theme="light"] :is(.battery-fields, .port-fields) { color-scheme: light; }
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 2rem;
+  /* 两块斜的渐变拼成向下的箭头 */
+  background:
+    linear-gradient(45deg, transparent 50%, var(--text-2) 50%) right 1.0625rem center / 0.375rem 0.375rem no-repeat,
+    linear-gradient(-45deg, transparent 50%, var(--text-2) 50%) right 0.75rem center / 0.375rem 0.375rem no-repeat,
+    var(--bg);
+  text-overflow: ellipsis;
+}
+option { background: var(--bg); }
+input:disabled { opacity: 0.6; }
+.panel-head label.check { min-height: 0; }
 
 .color-field {
   display: grid;
