@@ -1,5 +1,5 @@
 // 运行状态：每项数据一行，左边是现在的数值，右边是同一项的走势。
-// 指到曲线上某个时间，所有行一起变成那个时间的数值。
+// 左边一直是现在的。指到曲线上某个时间，每一行在竖线旁边写那个时间的数值。
 // 放大：先点一下位置再按 +，用鼠标也可以直接拖选一段。
 
 const LEVEL_TEXT = { warning: () => t("High"), critical: () => t("Critical") };
@@ -17,6 +17,7 @@ const coresText = (count) => (count === 1 ? t("1 core") : t("{count} cores", { c
 
 // warning / critical 是提醒的界线；树莓派约 80°C 开始降频
 // series 是这一项在走势数据里的位置。from: 0 的从零画起，其他的只画有变化的范围
+// detail 是指到曲线时，跟在数值后面的内容
 const GAUGES = [
   {
     label: () => t("CPU"), series: 1, format: percentText, from: 0, warning: 85, critical: 95,
@@ -47,7 +48,8 @@ const GAUGES = [
     label: () => t("Battery"), series: 7, format: percentText, optional: true, low: true, warning: 20, critical: 10,
     now: (s) => s.battery?.percent,
     off: (s) => s.battery === null,
-    notes: (s, point) => [voltageText(point ? point[8] : s.battery.voltage)],
+    notes: (s) => [voltageText(s.battery.voltage)],
+    detail: (point) => voltageText(point[8]),
   },
   {
     label: () => t("Download"), series: 4, format: speedText, from: 0,
@@ -81,6 +83,7 @@ let axisTo = 0;
 let cursor = null; // 指到的是第几个点
 let focusAt = null; // 点过的时间
 let drag = null; // 正在用鼠标拖选
+let touching = false; // 用手指指的，数值要离远一点才不会被挡住
 
 const gaugeRows = GAUGES.map((gauge) => {
   const row = document.createElement("div");
@@ -110,10 +113,9 @@ for (const { bar } of gaugeRows) {
 /* ---------- 数值 ---------- */
 
 function renderGauges() {
-  const point = cursor === null ? null : chartData.points[cursor];
   for (const r of gaugeRows) {
     const { gauge } = r;
-    const value = point && !gauge.bar ? point[gauge.series] : status && gauge.now(status);
+    const value = status && gauge.now(status);
     const known = value != null;
     const past = (limit) => (gauge.low ? value <= limit : value >= limit);
     const level = !known || !gauge.warning ? "" : past(gauge.critical) ? "critical" : past(gauge.warning) ? "warning" : "";
@@ -131,7 +133,7 @@ function renderGauges() {
     r.unit.textContent = unit;
     r.level.textContent = (gauge.low ? LOW_TEXT : LEVEL_TEXT)[level]?.() ?? "";
     if (status) {
-      const notes = gauge.now(status) == null ? [t("No data")] : gauge.notes(status, point).filter(Boolean);
+      const notes = gauge.now(status) == null ? [t("No data")] : gauge.notes(status).filter(Boolean);
       r.notes.replaceChildren(
         ...notes.map((text) => {
           const span = document.createElement("span");
@@ -140,10 +142,7 @@ function renderGauges() {
         }),
       );
     }
-    if (r.chart) {
-      const peak = point && chartData.step > 5 ? chartData.peaks[cursor][gauge.series] : null;
-      showLines(r.range, peak == null ? (point ? [] : r.summary) : [t("Max {value}", { value: valueText(gauge, peak) })]);
-    }
+    if (r.chart) showLines(r.range, r.summary);
     if (r.bar) {
       r.bar.setAttribute("aria-label", gauge.label());
       r.bar.querySelector(".fill").style.width = `${known ? Math.min(Math.max(value, 0), 100) : 0}%`;
@@ -270,6 +269,7 @@ function drawCharts() {
   cursorTime.className = "axis-cursor hidden";
   $("axis").append(cursorTime);
   renderCursor();
+  renderGauges();
 }
 
 function drawChart(r, from, to) {
@@ -342,7 +342,9 @@ function drawChart(r, from, to) {
       root.append(text);
     }
   }
-  chart.replaceChildren(root);
+  const tip = document.createElement("span");
+  tip.className = "chart-value hidden";
+  chart.replaceChildren(root, tip);
   r.scale = { x, y };
 }
 
@@ -388,7 +390,40 @@ function renderCursor() {
       label.style.left = `${Math.min(Math.max(chartRows[0].scale.x(at), half), width - half)}px`;
     }
   }
-  renderGauges();
+  renderPointed(point);
+}
+
+// renderPointed 在竖线旁边写指到的数值。先写完再一起量宽度，才不会反复排版
+function renderPointed(point) {
+  const tips = [];
+  for (const { chart, scale, gauge } of chartRows) {
+    const tip = chart.querySelector(".chart-value");
+    if (!tip) continue;
+    const v = point && point[gauge.series];
+    tip.classList.toggle("hidden", v == null);
+    tip.classList.remove("stacked");
+    if (v == null) continue;
+    const value = valueText(gauge, v);
+    const peak = chartData.step > 5 ? chartData.peaks[cursor][gauge.series] : null;
+    const peakText = peak == null ? value : valueText(gauge, peak);
+    showLines(tip, [value, gauge.detail?.(point), peakText !== value && t("Max {value}", { value: peakText })].filter(Boolean));
+    tips.push({ tip, y: scale.y(v) });
+  }
+  if (!tips.length) return;
+  const gap = textSize() * (touching ? 2.5 : 0.75);
+  const at = chartRows[0].scale.x(point[0]);
+  const width = chartRows[0].chart.clientWidth;
+  // 比半张图还宽的分成两行写，这样不管指到哪里，总有一边放得下
+  const wide = tips.filter(({ tip }) => tip.offsetWidth + gap > width / 2);
+  for (const { tip } of wide) tip.classList.add("stacked");
+  const sizes = tips.map(({ tip }) => [tip.offsetWidth, tip.offsetHeight, tip.parentNode.clientHeight]);
+  // 有一行放不下，就全部换到左边，不会左右不一
+  const left = at + gap + Math.max(...sizes.map(([w]) => w)) > width;
+  tips.forEach(({ tip, y }, i) => {
+    const [w, h, room] = sizes[i];
+    tip.style.left = `${Math.max(left ? at - gap - w : at + gap, 0)}px`;
+    tip.style.top = `${Math.min(Math.max(y - h / 2, 0), room - h)}px`;
+  });
 }
 
 function moveCursor(index) {
@@ -415,7 +450,14 @@ function timeAt(event) {
 const pickedTimes = () => [Math.min(drag.start, drag.end), Math.max(drag.start, drag.end)];
 
 function pickPoint(event) {
-  if (!chartReady() || !event.target.closest(".gauge-chart")) return;
+  if (!chartReady()) return;
+  if (!event.target.closest(".gauge-chart")) {
+    // 移到曲线左右两边就不再指着。上下两行之间的空隙不算，才不会一闪一闪
+    const box = chartRows[0].chart.getBoundingClientRect();
+    if (cursor !== null && !drag && (event.clientX < box.left || event.clientX > box.right)) moveCursor(null);
+    return;
+  }
+  touching = event.pointerType === "touch";
   if (drag) {
     drag.end = timeAt(event);
     drag.moved ||= Math.abs(event.clientX - drag.x) > 5;
@@ -541,6 +583,7 @@ $("gauges").addEventListener("keydown", (event) => {
   const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
   if (!step || !chartReady()) return;
   event.preventDefault();
+  touching = false;
   const last = chartData.points.length - 1;
   moveCursor(Math.min(Math.max((cursor ?? last + (step > 0 ? 0 : 1)) + step, 0), last));
   focusAt = chartData.points[cursor][0];
